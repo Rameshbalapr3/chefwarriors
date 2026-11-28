@@ -30,7 +30,7 @@ test('saved receipt renders while both printer callbacks are still pending',asyn
   await page.locator('.menu-product').first().click();
   await page.getByRole('button',{name:'Save & Print Bill',exact:true}).click();
   const paper=page.getByRole('document',{name:'Customer receipt preview'});
-  await expect(paper).toContainText('CW-1001',{timeout:3000});
+  await expect(paper).toContainText(/CW-0001/,{timeout:3000});
   await expect(paper).toContainText('Fried Chicken Wings');
   const state=await page.evaluate(()=>window.pos!.state());
   expect(state.ok&&state.data.orders.length).toBe(1);
@@ -45,7 +45,7 @@ test('saved receipt renders while both printer callbacks are still pending',asyn
   }
   await expect(page.getByRole('button',{name:'Kitchen ticket',exact:true})).toHaveCount(0);
   await expect(paper).toContainText('₹');
-  await page.getByRole('button',{name:'Zoom in receipt'}).click();await expect(paper).toContainText('CW-1001');
+  await page.getByRole('button',{name:'Zoom in receipt'}).click();await expect(paper).toContainText(/CW-0001/);
   await expect(page.getByText('Submitted to printer',{exact:true})).toHaveCount(2,{timeout:5000});
   await page.screenshot({path:'test-results/instant-receipt.png'});
  }finally{

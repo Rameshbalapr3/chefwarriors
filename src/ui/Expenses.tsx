@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {ChevronDown,HandCoins,Printer,Trash2} from 'lucide-react';
+import {ChevronDown,HandCoins,Pencil,Printer,Trash2,X} from 'lucide-react';
 import {dailyPnL,localDate,localMonth,money,monthlyPnL,normalizeExpenses,type Expense,type Order,type Settings} from '../domain/model';
 import {expenseBillHtml} from '../domain/receipt';
 import {ResponsiveSelect} from './ResponsiveSelect';
@@ -13,8 +13,11 @@ const dayLabel=(value:string)=>new Date(`${value}T12:00:00`).toLocaleDateString(
 const monthLabel=(value:string)=>new Date(`${value}-01T12:00:00`).toLocaleDateString('en-IN',{month:'long',year:'numeric'});
 const today=()=>localDate(new Date().toISOString());
 const thisMonth=()=>localMonth(new Date().toISOString());
+const shiftDay=(value:string,delta:number)=>{const d=new Date(`${value}T12:00:00`);d.setDate(d.getDate()+delta);return localDate(d.toISOString());};
+const yesterday=()=>shiftDay(today(),-1);
 const EXPENSE_WHAT_FOR=['Chicken','Grocery','Vegetable','Sunflower Oil','Palm Oil','Coopus Bread','Burger Bread','Others'] as const;
 const OTHER_WHAT_FOR='Others';
+const isPreset=(value:string)=>(EXPENSE_WHAT_FOR as readonly string[]).includes(value);
 
 type Props={
  orders:Order[];
@@ -30,11 +33,13 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
  const [month,setMonth]=useState(thisMonth);
  const [whatFor,setWhatFor]=useState('');
  const [whatOpen,setWhatOpen]=useState(false);
+ const [editing,setEditing]=useState<Expense|null>(null);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
  const whatRef=useRef<HTMLDivElement>(null);
  const all=normalizeExpenses(expenses);
  const showOther=whatFor===OTHER_WHAT_FOR;
+ const editingOther=editing?(!isPreset(editing.category)||editing.category===OTHER_WHAT_FOR):false;
  useEffect(()=>{
   if(!whatOpen)return;
   const onPointer=(event:PointerEvent)=>{if(whatRef.current&&!whatRef.current.contains(event.target as Node))setWhatOpen(false);};
@@ -49,13 +54,41 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
  },[all,period,day,month]);
  const pnl=period==='day'?dailyPnL(orders,all,day):monthlyPnL(orders,all,month);
  const isToday=day===today();
+ const isYesterday=day===yesterday();
  const isThisMonth=month===thisMonth();
  const monthOptions=useMemo(()=>{
   const set=new Set<string>([thisMonth(),...all.map(e=>e.date.slice(0,7)),...orders.map(o=>localMonth(o.created))]);
   return [...set].sort((a,b)=>b.localeCompare(a));
  },[all,orders]);
- const rangeLabel=period==='day'?(isToday?'Today':dayLabel(day)):(isThisMonth?'This month':monthLabel(month));
+ const otherDayCount=useMemo(()=>{
+  if(period!=='day')return 0;
+  return all.filter(e=>e.date!==day).length;
+ },[all,period,day]);
+ const yesterdayCount=useMemo(()=>all.filter(e=>e.date===yesterday()).length,[all]);
+ const rangeLabel=period==='day'?(isToday?'Today':isYesterday?'Yesterday':dayLabel(day)):(isThisMonth?'This month':monthLabel(month));
  const expenseHint=listed.length?`${listed.length} entr${listed.length===1?'y':'ies'}`:(period==='day'?'None yet':'No entries');
+
+ function clearForm(form?:HTMLFormElement){
+  setEditing(null);
+  setWhatFor('');
+  setWhatOpen(false);
+  setError('');
+  if(form){
+   form.reset();
+   const dateInput=form.elements.namedItem('date');
+   if(dateInput instanceof HTMLInputElement)dateInput.value=today();
+  }
+ }
+
+ function startEdit(row:Expense){
+  setEditing(row);
+  setWhatFor(isPreset(row.category)?row.category:OTHER_WHAT_FOR);
+  setWhatOpen(false);
+  setError('');
+  setDay(row.date);
+  setMonth(row.date.slice(0,7));
+  setPeriod('day');
+ }
 
  async function submit(form:HTMLFormElement){
   if(busy)return;
@@ -68,7 +101,7 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
   if(picked===OTHER_WHAT_FOR&&!other){setError('Type the other expense name.');return;}
   if(!Number.isFinite(amountRupees)||amountRupees<=0){setError('Enter an amount greater than zero.');return;}
   const expense:Expense={
-   id:crypto.randomUUID(),
+   id:editing?.id||crypto.randomUUID(),
    date:String(data.get('date')||today()),
    amount:Math.round(amountRupees*100),
    category,
@@ -77,11 +110,7 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
   setBusy(true);setError('');
   try{
    await onSave(expense);
-   form.reset();
-   const dateInput=form.elements.namedItem('date');
-   if(dateInput instanceof HTMLInputElement)dateInput.value=today();
-   setWhatFor('');
-   setWhatOpen(false);
+   clearForm(form);
    setDay(expense.date);
    setMonth(expense.date.slice(0,7));
    setPeriod('day');
@@ -92,7 +121,10 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
  async function remove(id:string){
   if(busy)return;
   setBusy(true);setError('');
-  try{await onDelete(id);}
+  try{
+   await onDelete(id);
+   if(editing?.id===id)clearForm();
+  }
   catch(e){setError(e instanceof Error?e.message:String(e));}
   finally{setBusy(false);}
  }
@@ -152,6 +184,7 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
      ?<>
       <label className="expense-control">Date<input type="date" value={day} max={today()} onChange={e=>setDay(e.target.value||today())}/></label>
       {!isToday&&<button type="button" className="expense-jump" onClick={()=>setDay(today())}>Today</button>}
+      {!isYesterday&&<button type="button" className="expense-jump" onClick={()=>setDay(yesterday())}>Yesterday{yesterdayCount?` · ${yesterdayCount}`:''}</button>}
      </>
      :<>
       <label className="expense-control">Month<ResponsiveSelect value={month} onChange={setMonth} options={monthOptions.map(value=>({value,label:monthLabel(value)}))}/></label>
@@ -159,6 +192,7 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
      </>}
     <strong className="expense-showing" aria-live="polite">{rangeLabel}</strong>
    </div>
+   {period==='day'&&!listed.length&&otherDayCount>0&&<p className="expense-other-hint" role="status">{otherDayCount} other entr{otherDayCount===1?'y':'ies'} on different days — open Yesterday or pick a date.</p>}
   </header>
 
   <div className="expense-summary" aria-label="Totals">
@@ -181,8 +215,11 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
 
   <div className="expense-workspace">
    <section className="panel expense-add">
-    <h2>Add expense</h2>
-    <form onSubmit={e=>{e.preventDefault();void submit(e.currentTarget);}}>
+    <div className="expense-form-head">
+     <h2>{editing?'Edit expense':'Add expense'}</h2>
+     {editing&&<button type="button" className="expense-cancel-edit" onClick={()=>clearForm()}><X size={18}/>Cancel</button>}
+    </div>
+    <form key={editing?.id||'new-expense'} onSubmit={e=>{e.preventDefault();void submit(e.currentTarget);}}>
      <div className="expense-form-grid">
       <div className="expense-span expense-what" ref={whatRef}>
        <span className="expense-what-label" id="expense-what-label">What for?</span>
@@ -197,13 +234,13 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
         </li>)}
        </ul>}
       </div>
-      {showOther&&<label className="expense-span">Type other<input name="otherCategory" required maxLength={40} placeholder="Type expense name…" autoComplete="off" autoFocus/></label>}
-      <label>Amount ₹<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required placeholder="0.00" inputMode="decimal"/></label>
-      <label>Date<input name="date" type="date" required defaultValue={today()} max={today()}/></label>
-      <label className="expense-span">Note<input name="note" maxLength={200} placeholder="Optional"/></label>
+      {showOther&&<label className="expense-span">Type other<input name="otherCategory" required maxLength={40} placeholder="Type expense name…" autoComplete="off" autoFocus defaultValue={editingOther?editing?.category:''}/></label>}
+      <label>Amount ₹<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required placeholder="0.00" inputMode="decimal" defaultValue={editing?String(editing.amount/100):''}/></label>
+      <label>Date<input name="date" type="date" required defaultValue={editing?.date||today()} max={today()}/></label>
+      <label className="expense-span">Note<input name="note" maxLength={200} placeholder="Optional" defaultValue={editing?.note||''}/></label>
      </div>
      {error&&<p className="error" role="alert">{error}</p>}
-     <button className="primary expense-save" disabled={busy} type="submit"><HandCoins size={22}/>{busy?'Saving…':'Save expense'}</button>
+     <button className="primary expense-save" disabled={busy} type="submit"><HandCoins size={22}/>{busy?'Saving…':(editing?'Update expense':'Save expense')}</button>
     </form>
    </section>
 
@@ -216,14 +253,19 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
      ?<div className="expense-table-wrap">
       <table className="expense-table">
        <thead>
-        <tr><th scope="col">Date</th><th scope="col">Item</th><th scope="col" className="expense-col-cost">Cost</th><th scope="col" className="expense-col-action"><span className="sr-only">Delete</span></th></tr>
+        <tr><th scope="col">Date</th><th scope="col">Item</th><th scope="col" className="expense-col-cost">Cost</th><th scope="col" className="expense-col-action"><span className="sr-only">Actions</span></th></tr>
        </thead>
        <tbody>
-        {listed.map(row=><tr key={row.id}>
+        {listed.map(row=><tr key={row.id} className={editing?.id===row.id?'expense-row-editing':''}>
          <td className="expense-card-date">{dayLabel(row.date)}</td>
          <td className="expense-card-item"><b>{row.category}</b>{row.note&&<small>{row.note}</small>}</td>
          <td className="expense-card-cost">{money(row.amount)}</td>
-         <td className="expense-col-action"><button type="button" className="expense-delete" aria-label={`Delete ${row.category}`} disabled={busy} onClick={()=>void remove(row.id)}><Trash2 size={20}/></button></td>
+         <td className="expense-col-action">
+          <div className="expense-row-actions">
+           <button type="button" className="expense-edit" aria-label={`Edit ${row.category}`} disabled={busy} onClick={()=>startEdit(row)}><Pencil size={18}/></button>
+           <button type="button" className="expense-delete" aria-label={`Delete ${row.category}`} disabled={busy} onClick={()=>void remove(row.id)}><Trash2 size={18}/></button>
+          </div>
+         </td>
         </tr>)}
        </tbody>
       </table>

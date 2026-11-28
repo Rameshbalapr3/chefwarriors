@@ -9,7 +9,7 @@ for(const size of [{width:1920,height:1080},{width:1366,height:768},{width:1280,
  await page.addInitScript(state=>{window.pos={mode:'desktop',authStatus:async()=>({ok:true,data:{setup:false,session:{username:'Test',role:'admin'}}}),state:async()=>({ok:true,data:state})} as typeof window.pos;},state);
  await page.goto('/');await page.getByRole('button',{name:'View / retry',exact:true}).click();
  const dialog=page.locator('dialog');
- await expect(page.getByRole('document',{name:'Customer receipt preview'})).toContainText('CW-1001');
+ await expect(page.getByRole('document',{name:'Customer receipt preview'})).toContainText(/CW-0001/);
  await expect.poll(()=>page.locator('.document-paper-scroll').evaluate(el=>el.scrollHeight-el.clientHeight)).toBeLessThanOrEqual(1);
  expect(await dialog.evaluate(el=>el.scrollHeight-el.clientHeight)).toBeLessThanOrEqual(1);
  for(const button of await page.getByRole('button',{name:'Retry document',exact:true}).all()){
@@ -17,7 +17,7 @@ for(const size of [{width:1920,height:1080},{width:1366,height:768},{width:1280,
  }
  await page.screenshot({path:`test-results/receipt-layout-${size.width}.png`});
  const paper=page.getByRole('document',{name:'Customer receipt preview'});
- await expect(paper).toContainText('CW-1001');
+ await expect(paper).toContainText(/CW-0001/);
  await expect(page.getByRole('button',{name:'Kitchen ticket',exact:true})).toHaveCount(0);
  async function stable(){
   const samples=await paper.evaluate(async el=>{

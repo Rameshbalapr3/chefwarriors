@@ -27,6 +27,6 @@ for(const viewport of [{width:1280,height:586},{width:1024,height:600},{width:13
   await checkAction();
   await page.screenshot({path:`test-results/checkout-${viewport.width}-${viewport.height}.png`});
   await save.click();
-  await expect(page.getByRole('heading',{name:/CW-1001/})).toBeVisible();
+  await expect(page.getByRole('heading',{name:/CW-0001/})).toBeVisible();
  });
 }

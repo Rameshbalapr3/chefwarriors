@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {Download,ReceiptText,Search} from 'lucide-react';
-import {csvCell,inCashierBusinessDay,localDate,money,type Job,type Order} from '../domain/model';
+import {csvCell,formatBillNumber,inCashierBusinessDay,localDate,money,type Job,type Order} from '../domain/model';
 
 type Props={orders:Order[];jobs:Job[];admin:boolean;query:string;setQuery:(value:string)=>void;view:(order:Order)=>void;cancel:(order:Order)=>void;amend:(order:Order)=>void};
 const printLabels:Record<Job['state'],string>={queued:'Queued',submitting:'Sending',submitted:'Submitted',failed:'Failed',unknown:'Check printer',preview:'Demo preview'};
@@ -15,7 +15,8 @@ export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend
  const scoped=admin?orders:orders.filter(o=>inCashierBusinessDay(o.created));
  const filtered=scoped.filter(o=>{
   const day=localDate(o.created),text=query.trim().toLowerCase();
-  return !invalidRange&&(!text||o.reference.toLowerCase().includes(text)||o.token.toLowerCase().includes(text)||String(o.dailyToken||'').includes(text))&&(admin?(!from||day>=from)&&(!to||day<=to):true)&&(status==='all'||o.state===status)&&(payment==='all'||o.payment===payment)&&(type==='all'||o.type===type);
+  const bill=formatBillNumber(o.reference).toLowerCase();
+  return !invalidRange&&(!text||o.reference.toLowerCase().includes(text)||bill.includes(text)||o.token.toLowerCase().includes(text)||String(o.dailyToken||'').includes(text))&&(admin?(!from||day>=from)&&(!to||day<=to):true)&&(status==='all'||o.state===status)&&(payment==='all'||o.payment===payment)&&(type==='all'||o.type===type);
  }).sort((a,b)=>sort==='oldest'?a.created.localeCompare(b.created):sort==='total-high'?b.totals.total-a.totals.total:b.created.localeCompare(a.created));
  const pageCount=Math.max(1,Math.ceil(filtered.length/20));
  const page=paging.key===filterKey?Math.min(paging.page,pageCount):1;
@@ -33,7 +34,7 @@ export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend
   setDatesOpen(false);
  }
  function exportOrders(){
-  const rows=[['Invoice','Date and time','Order type','Table or token','Daily token','Payment','Status','Total INR','Cancellation reason'],...filtered.map(o=>[o.reference,orderDate(o.created),o.type,o.token,o.dailyToken??'',o.payment,o.state,(o.totals.total/100).toFixed(2),o.reason||''])];
+  const rows=[['Invoice','Date and time','Order type','Table or token','Daily token','Payment','Status','Total INR','Cancellation reason'],...filtered.map(o=>[formatBillNumber(o.reference),orderDate(o.created),o.type,o.token,o.dailyToken??'',o.payment,o.state,(o.totals.total/100).toFixed(2),o.reason||''])];
   const blob=new Blob(['\uFEFF'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
   const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`orders-${localDate(new Date().toISOString())}.csv`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  }
@@ -87,7 +88,7 @@ export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend
     return <article key={o.id} className={`order-ticket${open?' open':''}${cancelled?' cancelled':''}`}>
      <button type="button" className="order-ticket-main" aria-expanded={open} aria-controls={`order-details-${o.id}`} onClick={()=>setExpanded(open?null:o.id)}>
       <div className="order-ticket-id">
-       <strong>{o.reference}</strong>
+       <strong>{formatBillNumber(o.reference)}</strong>
        <small>{orderTime(o.created)}</small>
       </div>
       <div className="order-ticket-meta">

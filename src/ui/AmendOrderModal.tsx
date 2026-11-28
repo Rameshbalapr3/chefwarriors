@@ -1,6 +1,6 @@
 import {useMemo,useState} from 'react';
 import {Minus,Plus,Trash2} from 'lucide-react';
-import {calculate,money,type AmendOrder,type Item,type Order} from '../domain/model';
+import {calculate,formatBillNumber,money,type AmendOrder,type Item,type Order} from '../domain/model';
 import {ResponsiveSelect} from './ResponsiveSelect';
 
 type DraftLine=
@@ -76,7 +76,7 @@ export function AmendOrderModal({order,items,close,save}:Props){
  }
 
  return <div className="amend-simple">
-  <p className="amend-hint"><b>{order.reference}</b> · same bill no.</p>
+  <p className="amend-hint"><b>{formatBillNumber(order.reference)}</b> · same bill no.</p>
 
   <div className="amend-lines">
    {lines.map(line=><div className={`amend-row${swapKey===line.key?' is-open':''}`} key={line.key}>

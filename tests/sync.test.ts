@@ -151,6 +151,107 @@ describe('optional supabase sync',()=>{
   }
  });
 
+ it('pulls remote expenses into local sqlite for shared web↔desktop lists',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-sync-exp-pull-'));
+  let store:Store|undefined;
+  let sync:ReturnType<typeof createCloudSync>|undefined;
+  const remoteExpense={id:'remote-exp-1',date:'2026-11-22',amount:50000,category:'Chicken',note:'Yesterday stock'};
+  const client=mockClient({
+   async listExpenses(){return [{id:remoteExpense.id,shop_id:'default',payload:remoteExpense,updated_at:'2026-11-22T18:00:00.000Z'}];}
+  });
+  try{
+   store=new Store(join(dir,'db.sqlite'));
+   store.addUser('manager','a-unique-long-password','admin');
+   sync=createCloudSync(store,{url:'https://example.supabase.co',serviceKey:'key',shopId:'default'},client);
+   store.onCommitted=()=>sync!.notifyLocalChange();
+   await sync.flushNow(); // initial push (no dirty from startup)
+   await sync.flushNow(); // pull
+   expect(store.read().expenses.some(e=>e.id==='remote-exp-1'&&e.date==='2026-11-22')).toBe(true);
+  }finally{
+   sync?.stop();
+   store?.close();
+   rmSync(dir,{recursive:true,force:true});
+  }
+ });
+
+ it('keeps dirty when a local expense is saved during an in-flight push',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-sync-exp-race-'));
+  let store:Store|undefined;
+  let sync:ReturnType<typeof createCloudSync>|undefined;
+  let releasePush!:()=>void;
+  let reachedUpsert!:()=>void;
+  const gate=new Promise<void>(resolve=>{releasePush=resolve;});
+  const reached=new Promise<void>(resolve=>{reachedUpsert=resolve;});
+  let expenses:any[]=[];
+  const gated=mockClient({
+   async upsertExpenses(rows:any[]){
+    reachedUpsert();
+    await gate;
+    const map=new Map(expenses.map(e=>[e.id,e]));
+    for(const row of rows)map.set(row.id,row);
+    expenses=[...map.values()];
+   },
+   async listExpenses(){return expenses;}
+  });
+  try{
+   store=new Store(join(dir,'db.sqlite'));
+   store.addUser('manager','a-unique-long-password','admin');
+   sync=createCloudSync(store,{url:'https://example.supabase.co',serviceKey:'key',shopId:'default'},gated);
+   store.onCommitted=()=>sync!.notifyLocalChange();
+   store.transaction(s=>{s.expenses=[{id:'exp-a',date:'2026-11-23',amount:10000,category:'Oil'}];});
+   const pushing=sync.flushNow();
+   await reached;
+   store.transaction(s=>{s.expenses=[...s.expenses,{id:'exp-b',date:'2026-11-23',amount:20000,category:'Grocery'}];});
+   releasePush();
+   await pushing;
+   const dirty=Number((store.db.prepare('SELECT dirty FROM sync_cursor WHERE id=1').get() as {dirty:number}).dirty);
+   expect(dirty).toBe(1);
+   await sync.flushNow();
+   expect(expenses.some((e:any)=>e.id==='exp-b')).toBe(true);
+  }finally{
+   sync?.stop();
+   store?.close();
+   rmSync(dir,{recursive:true,force:true});
+  }
+ });
+
+ it('polls web print queue even when local sync is dirty',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-sync-queue-dirty-'));
+  let store:Store|undefined;
+  let sync:ReturnType<typeof createCloudSync>|undefined;
+  const remoteOrder=sampleOrder('web-bill-1','CW-20261128-0001','web-bill-key-1');
+  const queuedJob={
+   id:'web-job-1',orderId:remoteOrder.id,kind:'counter' as const,state:'queued' as const,
+   printer:'',copy:false,reason:'',attempts:[] as {at:string;outcome:string}[]
+  };
+  const remoteOrders=[{id:remoteOrder.id,reference:remoteOrder.reference,request_key:remoteOrder.key,payload:remoteOrder,updated_at:remoteOrder.created}];
+  const remoteJobs=[{id:queuedJob.id,order_id:queuedJob.orderId,kind:queuedJob.kind,state:queuedJob.state,payload:queuedJob,updated_at:remoteOrder.created}];
+  const seen:string[][]=[];
+  const client=mockClient({
+   async listQueuedJobs(){return remoteJobs.filter(j=>j.state==='queued');},
+   async listOrdersByIds(ids:string[]){return remoteOrders.filter(o=>ids.includes(o.id));}
+  });
+  try{
+   store=new Store(join(dir,'db.sqlite'));
+   store.addUser('manager','a-unique-long-password','admin');
+   sync=createCloudSync(store,{url:'https://example.supabase.co',serviceKey:'key',shopId:'default'},client,{
+    onQueuedJobs:ids=>seen.push([...ids])
+   });
+   store.onCommitted=()=>sync!.notifyLocalChange();
+   store.transaction(s=>{s.settings.counter='Counter Printer';s.expenses=[{id:'local-exp',date:'2026-11-28',amount:100,category:'Oil'}];});
+   expect(Number((store.db.prepare('SELECT dirty FROM sync_cursor WHERE id=1').get() as {dirty:number}).dirty)).toBe(1);
+   await sync.pollPrintQueue();
+   const job=store.read().jobs.find(j=>j.id==='web-job-1');
+   expect(job?.state).toBe('queued');
+   expect(job?.printer).toBe('Counter Printer');
+   expect(seen).toEqual([['web-job-1']]);
+  }finally{
+   sync?.stop();
+   store?.close();
+   rmSync(dir,{recursive:true,force:true});
+  }
+ });
+
  it('polls remote queued jobs and notifies once without downgrading local submitted state',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'cw-sync-queue-'));
   let store:Store|undefined;

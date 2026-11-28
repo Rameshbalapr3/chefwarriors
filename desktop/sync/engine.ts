@@ -91,10 +91,15 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
  let timer:ReturnType<typeof setTimeout>|undefined;
  let interval:ReturnType<typeof setInterval>|undefined;
  let queueInterval:ReturnType<typeof setInterval>|undefined;
+ let expenseInterval:ReturnType<typeof setInterval>|undefined;
  let running=false;
  let queueRunning=false;
+ let expenseRunning=false;
  let stopped=false;
  let applyingRemote=false;
+ /** Bumps on every local dirty mark so a mid-push save is not cleared as clean. */
+ let dirtyGeneration=0;
+ let pushGeneration=0;
 
  function schedule(delay=800){
   if(stopped)return;
@@ -105,6 +110,7 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
  async function push(){
   const cursor=readCursor(store.db);
   if(!cursor.dirty&&cursor.last_push_at)return;
+  pushGeneration=dirtyGeneration;
   const state=store.read();
   const metaPayload={
    version:state.version,
@@ -142,7 +148,26 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   const expenses=normalizeExpenses(state.expenses).map(e=>({id:e.id,shop_id:config.shopId,payload:e,updated_at:now}));
   const audit=state.audit.map(a=>({fingerprint:fingerprint(a),payload:a}));
   await client.upsertMeta(metaPayload,revision);
-  await client.upsertOrders(orders);
+  // Skip local orders that collide with a different remote id on reference/key (avoids 409 sticky dirty).
+  let ordersToPush=orders;
+  try{
+   await client.upsertOrders(ordersToPush);
+  }catch(error){
+   const message=error instanceof Error?error.message:'';
+   if(!/Supabase 409/.test(message))throw error;
+   const remote=await client.listOrders();
+   const remoteByRef=new Map(remote.map(o=>[o.reference,o]));
+   const remoteByKey=new Map(remote.map(o=>[o.request_key,o]));
+   ordersToPush=orders.filter(o=>{
+    const byRef=remoteByRef.get(o.reference);
+    if(byRef&&byRef.id!==o.id)return false;
+    const byKey=remoteByKey.get(o.request_key);
+    if(byKey&&byKey.id!==o.id)return false;
+    return true;
+   });
+   await client.upsertOrders(ordersToPush);
+   console.warn(`POS cloud sync skipped ${orders.length-ordersToPush.length} order(s) with remote reference/key conflict`);
+  }
   await client.upsertJobs(jobs);
   await client.upsertUsers(users);
   await client.upsertExpenses(expenses);
@@ -152,7 +177,15 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   writeKnown(store.db,'jobs',localJobIds);
   writeKnown(store.db,'users',localUsernames);
   writeKnown(store.db,'expenses',localExpenseIds);
+  // Keep dirty if another local write landed while this push was in flight.
+  if(dirtyGeneration!==pushGeneration){
+   store.db.prepare('UPDATE sync_cursor SET last_push_at=?,revision=?,dirty=1 WHERE id=1').run(now,revision);
+   schedule(400);
+   return;
+  }
   store.db.prepare('UPDATE sync_cursor SET dirty=0,last_push_at=?,revision=? WHERE id=1').run(now,revision);
+  // Pull soon so web/friend expense rows arrive without waiting a full minute.
+  schedule(1200);
  }
 
  async function pull(){
@@ -276,10 +309,46 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   if(newlyQueued.length)options.onQueuedJobs?.(newlyQueued);
  }
 
- async function runPrintQueuePoll(){
-  if(queueRunning||running||stopped)return;
+ /** Lightweight expense-only pull so web entries appear on desktop in a few seconds. */
+ async function runExpensePoll(){
+  if(expenseRunning||running||stopped)return;
   const cursor=readCursor(store.db);
   if(cursor.dirty)return;
+  expenseRunning=true;
+  try{
+   const remoteExpenses=await client.listExpenses();
+   const remoteExpenseIds=new Set(remoteExpenses.map(e=>e.id));
+   const knownExpenses=readKnown(store.db,'expenses');
+   const removeExpenseIds=new Set([...knownExpenses].filter(id=>!remoteExpenseIds.has(id)));
+   applyingRemote=true;
+   try{
+    store.transaction(s=>{
+     if(removeExpenseIds.size)s.expenses=normalizeExpenses(s.expenses).filter(e=>!removeExpenseIds.has(e.id));
+     const expenseById=new Map(normalizeExpenses(s.expenses).map(e=>[e.id,e]));
+     for(const row of remoteExpenses){
+      const parsed=expenseSchema.safeParse(row.payload);
+      if(!parsed.success||parsed.data.id!==row.id)continue;
+      const expense=parsed.data as Expense;
+      const existing=expenseById.get(row.id);
+      if(existing){Object.assign(existing,expense);continue;}
+      expenseById.set(expense.id,expense);
+     }
+     s.expenses=[...expenseById.values()];
+    });
+   }finally{
+    applyingRemote=false;
+   }
+   writeKnown(store.db,'expenses',remoteExpenseIds);
+  }catch(error){
+   console.warn('POS expense sync deferred',error instanceof Error?error.message:error);
+  }finally{
+   expenseRunning=false;
+  }
+ }
+
+ async function runPrintQueuePoll(){
+  // Important: do not require dirty=0. Web/phone print jobs must print even when local sync push is stuck.
+  if(queueRunning||running||stopped)return;
   queueRunning=true;
   try{
    const remoteJobs=await client.listQueuedJobs();
@@ -298,7 +367,16 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
       if(!order?.id||order.id!==row.id)continue;
       const existing=byId.get(row.id);
       if(existing){Object.assign(existing,order);continue;}
-      if(byKey.has(row.request_key)||byRef.has(row.reference))continue;
+      // Prefer remote web order when only reference collides with a different local id.
+      const refHit=byRef.get(row.reference);
+      const keyHit=byKey.get(row.request_key);
+      if(refHit&&refHit.id!==order.id){
+       s.orders=s.orders.filter(o=>o.id!==refHit.id);
+       byId.delete(refHit.id);byKey.delete(refHit.key);byRef.delete(refHit.reference);
+      }else if(keyHit&&keyHit.id!==order.id){
+       s.orders=s.orders.filter(o=>o.id!==keyHit.id);
+       byId.delete(keyHit.id);byKey.delete(keyHit.key);byRef.delete(keyHit.reference);
+      }else if(byKey.has(row.request_key)||byRef.has(row.reference))continue;
       s.orders.unshift(order);
       byId.set(order.id,order);byKey.set(order.key,order);byRef.set(order.reference,order);
      }
@@ -308,10 +386,13 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
       const job=row.payload as State['jobs'][number];
       if(!job?.id||job.id!==row.id)continue;
       if(!s.orders.some(o=>o.id===job.orderId))continue;
+      // Stamp shop printer from local settings so remote jobs print on this desktop.
+      if(!job.printer)job.printer=s.settings[job.kind]||s.settings.counter||'';
       const existing=jobById.get(row.id);
       if(existing){
        const previous=existing.state;
        mergeJobState(existing,job);
+       if(!existing.printer)existing.printer=job.printer;
        if(previous!=='queued'&&existing.state==='queued')queuedIds.push(existing.id);
        continue;
       }
@@ -352,21 +433,25 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   enabled:true,
   notifyLocalChange(){
    if(applyingRemote)return;
-   try{markDirty(store.db);}catch{/* never block POS */}
+   try{markDirty(store.db);dirtyGeneration+=1;}catch{/* never block POS */}
    schedule();
   },
   start(){
    stopped=false;
+   // Do not force dirty on startup — pull first when already synced so web expenses appear.
    schedule(1500);
    interval=setInterval(()=>{void cycle();},60000);
-   queueInterval=setInterval(()=>{void runPrintQueuePoll();},12000);
+   queueInterval=setInterval(()=>{void runPrintQueuePoll();},5000);
+   expenseInterval=setInterval(()=>{void runExpensePoll();},3000);
    void runPrintQueuePoll();
+   void runExpensePoll();
   },
   stop(){
    stopped=true;
    if(timer)clearTimeout(timer);
    if(interval)clearInterval(interval);
    if(queueInterval)clearInterval(queueInterval);
+   if(expenseInterval)clearInterval(expenseInterval);
   },
   async flushNow(){await cycle();},
   async pollPrintQueue(){await runPrintQueuePoll();}

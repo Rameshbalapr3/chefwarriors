@@ -140,12 +140,34 @@ export function tokenHistoryByDay(orders:Pick<Order,'created'|'dailyToken'|'stat
  }
  return [...map.values()].map(row=>{const tokens=[...row.tokens].sort((a,b)=>a-b);return {day:row.day,count:row.count,cancelled:row.cancelled,tokens,first:tokens[0],last:tokens[tokens.length-1]};}).sort((a,b)=>b.day.localeCompare(a.day));
 }
+/** Day-wise bill sequence range for Sales (CW-0001 style). */
+export function billHistoryByDay(orders:Pick<Order,'created'|'reference'|'state'>[]){
+ const map=new Map<string,{day:string;count:number;cancelled:number;bills:number[]}>();
+ for(const order of orders){
+  const day=localDate(order.created),row=map.get(day)||{day,count:0,cancelled:0,bills:[]};
+  row.count++;
+  if(order.state==='cancelled')row.cancelled++;
+  const n=billSequenceFromReference(order.reference);
+  if(n!=null)row.bills.push(n);
+  map.set(day,row);
+ }
+ return [...map.values()].map(row=>{
+  const bills=[...row.bills].sort((a,b)=>a-b);
+  return {day:row.day,count:row.count,cancelled:row.cancelled,bills,first:bills[0],last:bills[bills.length-1]};
+ }).sort((a,b)=>b.day.localeCompare(a.day));
+}
+/** Display helper: CW-0001 or CW-0001–CW-0015. */
+export function billRangeLabel(first?:number,last?:number){
+ if(!first||!last)return '—';
+ if(first===last)return `CW-${padBillSequence(first)}`;
+ return `CW-${padBillSequence(first)}–CW-${padBillSequence(last)}`;
+}
 export function monthlyOrderTotals(orders:Pick<Order,'created'>[]){
  const map=new Map<string,{month:string;count:number}>();
  for(const order of orders){const month=localMonth(order.created),row=map.get(month)||{month,count:0};row.count++;map.set(month,row);}
  return [...map.values()].sort((a,b)=>b.month.localeCompare(a.month));
 }
-/** Highest CW-#### bill number already used, or the stored sequence floor. */
+/** Highest legacy CW-#### bill number already used, or the stored sequence floor. */
 export function highestBillNumber(orders:Pick<Order,'reference'>[],sequence=1000){
  let max=Number.isInteger(sequence)?sequence:1000;
  for(const order of orders){
@@ -154,10 +176,40 @@ export function highestBillNumber(orders:Pick<Order,'reference'>[],sequence=1000
  }
  return max;
 }
-/** Next unique invoice reference. Heals a lagging sequence after sync/restore. */
-export function nextBillReference(state:Pick<State,'orders'|'sequence'>){
- state.sequence=highestBillNumber(state.orders,state.sequence)+1;
- return `CW-${state.sequence}`;
+/** Daily bill key YYYYMMDD from a local calendar day (YYYY-MM-DD). */
+export function billDayKey(day:string){return day.replace(/-/g,'');}
+/** Pad daily sequence for CW-0001 style display. */
+export function padBillSequence(n:number){return String(Math.max(0,Math.floor(n))).padStart(4,'0');}
+/** Parse daily CW-YYYYMMDD-N / CW-YYYYMMDD-0001 or legacy CW-N sequence digit. */
+export function billSequenceFromReference(reference:string){
+ const daily=/^CW-(\d{8})-(\d+)$/i.exec(String(reference||''));
+ if(daily)return Number(daily[2]);
+ const legacy=/^CW-(\d+)$/i.exec(String(reference||''));
+ return legacy?Number(legacy[1]):null;
+}
+/**
+ * What cashiers see on screen/paper: CW-0001.
+ * Stored reference keeps the date (CW-YYYYMMDD-0001) so web↔desktop sync never collides across days.
+ */
+export function formatBillNumber(reference:string){
+ const n=billSequenceFromReference(reference);
+ return n==null?String(reference||''):`CW-${padBillSequence(n)}`;
+}
+/**
+ * Next invoice reference — resets like daily token at local midnight.
+ * Stored as CW-YYYYMMDD-0001; display via formatBillNumber → CW-0001.
+ */
+export function nextBillReference(state:Pick<State,'orders'|'sequence'>,at=new Date().toISOString()){
+ const key=billDayKey(localDate(at));
+ const re=new RegExp(`^CW-${key}-(\\d+)$`,'i');
+ let max=0;
+ for(const order of state.orders){
+  const match=re.exec(String(order.reference||''));
+  if(match)max=Math.max(max,Number(match[1]));
+ }
+ const next=max+1;
+ state.sequence=next;
+ return `CW-${key}-${padBillSequence(next)}`;
 }
 /** Calendar-month P&L. Only the selected month counts — a new month starts at 0 for sales/expenses/net. */
 export function monthlyPnL(orders:Pick<Order,'created'|'state'|'totals'>[],expenses:Pick<Expense,'date'|'amount'>[],month:string){

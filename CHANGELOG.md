@@ -1,5 +1,15 @@
 # Version history
 
+## 1.4.0 — 28 November 2026
+
+- Faster Save & Print: cart clears immediately; print preview is optional via View / retry.
+- Thermal receipt fit for 58mm and 80mm (TOTAL column no longer clips; tighter 58mm columns).
+- Daily bill numbers reset like tokens and display as CW-0001 (stored uniquely per day for cloud sync).
+- Sales shows day-wise bill number ranges (CW-0001–CW-0015) plus CSV export.
+- Expenses: edit existing rows, Yesterday shortcut, faster web↔desktop sync.
+- Web/phone Save & Print keeps working when desktop sync is dirty; print queue polls every ~5s and stamps the shop bill printer.
+- Cloud sync heals duplicate legacy invoice references (409) so remote print is not blocked.
+
 ## 1.2.0 — 11 October 2026
 
 - Added authenticated same-machine browser access at http://127.0.0.1:17373, sharing desktop SQLite data and real printer jobs.

@@ -1,10 +1,11 @@
 import {describe,it,expect} from 'vitest';
-import {calculate,kitchenTicket,csvCell,report,localDate,localMonth,nextDailyToken,dailyTokenTaken,tokenHistoryByDay,monthlyOrderTotals,monthlyPnL,dailyPnL,servedContents,cashierBusinessDayBounds,inCashierBusinessDay} from '../src/domain/model';
+import {billDayKey,billHistoryByDay,billRangeLabel,formatBillNumber,calculate,kitchenTicket,csvCell,report,localDate,localMonth,nextDailyToken,dailyTokenTaken,tokenHistoryByDay,monthlyOrderTotals,monthlyPnL,dailyPnL,servedContents,cashierBusinessDayBounds,inCashierBusinessDay,padBillSequence} from '../src/domain/model';
 import {initialState} from '../src/domain/seed';
 import {checkout,cancel,amendOrder,saveItem,saveSettings,saveExpense,deleteExpense,preparePrint} from '../src/application/engine';
 import {expenseBillHtml,receiptHtml} from '../src/domain/receipt';
 const admin={username:'admin',role:'admin' as const},cashier={username:'cashier',role:'cashier' as const};
 const input=()=>({key:crypto.randomUUID(),lines:[{id:'cw-fried-chicken-wings-1-pc',qty:2,notes:'No onions'}],discount:0,type:'Takeaway' as const,token:'01',payment:'Cash' as const,tendered:30000});
+const todayBill=(n:number)=>`CW-${billDayKey(localDate(new Date().toISOString()))}-${padBillSequence(n)}`;
 describe('billing rules',()=>{
  it('calculates integer paise, discount, exclusive tax and rounding',()=>{expect(calculate([{price:12000,qty:2}],4000,5,'paise')).toEqual({subtotal:24000,discount:4000,tax:1000,rounding:0,total:21000});expect(calculate([{price:1055,qty:1}],0,0,'rupee')).toMatchObject({total:1100,rounding:45});});
  it('rejects invalid quantities, prices and excessive discounts',()=>{for(const qty of [0,-1,1.1,1000,NaN])expect(()=>calculate([{price:10,qty}],0,0,'paise')).toThrow();expect(()=>calculate([{price:-1,qty:1}],0,0,'paise')).toThrow();expect(()=>calculate([{price:10,qty:1}],11,0,'paise')).toThrow();});
@@ -12,13 +13,14 @@ describe('billing rules',()=>{
  it('queues two identical customer bills and no kitchen ticket',()=>{const s=initialState();checkout(s,admin,input(),true);expect(s.jobs).toHaveLength(2);expect(s.jobs.map(j=>j.kind)).toEqual(['counter','counter']);expect(s.jobs.every(j=>!j.copy)).toBe(true);s.settings.sharedPrinter=true;s.settings.counter='Counter';s.settings.kitchen='Counter';checkout(s,admin,{...input(),key:crypto.randomUUID()},true);expect(s.jobs.filter(j=>j.orderId===s.orders[0].id).map(j=>j.kind)).toEqual(['counter','counter']);});
  it('rejects empty carts and underpaid cash',()=>{const s=initialState();expect(()=>checkout(s,admin,{...input(),lines:[]},true)).toThrow();expect(()=>checkout(s,admin,{...input(),tendered:0},true)).toThrow();expect(s.orders).toHaveLength(0);});
  it('keeps historical price and shop snapshots',()=>{const s=initialState(),o=checkout(s,admin,input(),true);saveItem(s,admin,{...s.items[0],price:90000});saveSettings(s,admin,{...s.settings,shop:'New name'});expect(o.lines[0].price).toBe(6000);expect(o.settings.shop).toBe('The Chef Warriors');});
- it('produces price-free kitchen payload and escapes receipt content',()=>{const s=initialState();s.items[0].name='<script>Bad</script>';const o=checkout(s,admin,input(),true),kot=JSON.stringify(kitchenTicket(o));for(const word of ['price','tax','total','discount','payment','tendered'])expect(kot).not.toContain(word);const html=receiptHtml(o,'kitchen');expect(html).not.toContain('<script>');expect(html).not.toContain('₹');expect(html).toContain(o.reference);expect(html).toContain('No onions');});
+ it('produces price-free kitchen payload and escapes receipt content',()=>{const s=initialState();s.items[0].name='<script>Bad</script>';const o=checkout(s,admin,input(),true),kot=JSON.stringify(kitchenTicket(o));for(const word of ['price','tax','total','discount','payment','tendered'])expect(kot).not.toContain(word);const html=receiptHtml(o,'kitchen');expect(html).not.toContain('<script>');expect(html).not.toContain('₹');expect(html).toContain(formatBillNumber(o.reference));expect(html).toContain('CW-0001');expect(html).toContain('No onions');});
  it('prints a customer bill with shop header, order number, service type and no zero clutter',()=>{
   const s=initialState();
   const takeaway=checkout(s,admin,input(),true);
   const takeawayHtml=receiptHtml(takeaway,'counter');
   expect(takeawayHtml).toContain('THE CHEF WARRIORS');
-  expect(takeawayHtml).toContain(`ORDER NO : ${takeaway.reference}`);
+  expect(takeawayHtml).toContain(`ORDER NO : ${formatBillNumber(takeaway.reference)}`);
+  expect(takeawayHtml).toContain('ORDER NO : CW-0001');
   expect(takeawayHtml).toContain('TAKEAWAY');
   expect(takeawayHtml).toContain('>ITEM<');
   expect(takeawayHtml).toContain('>QTY<');
@@ -77,6 +79,22 @@ describe('billing rules',()=>{
   expect(html).not.toContain('<script>');
  });
  it('keeps discount and tax on the customer bill when they apply',()=>{const s=initialState();s.settings.taxRate=5;const o=checkout(s,admin,{...input(),discount:4000},true);const html=receiptHtml(o,'counter');expect(html).toContain('Discount');expect(html).toContain('Tax (5%)');expect(html).toContain('TOTAL');});
+ it('fits 80mm with right safety pad and 58mm with tighter item column',()=>{
+  const s=initialState();
+  const order80=checkout(s,admin,input(),true);
+  const html80=receiptHtml(order80,'counter');
+  expect(html80).toContain('@page{size:80mm auto;margin:0}');
+  expect(html80).toContain('padding:2mm 5mm 2mm 2.5mm');
+  expect(html80).toContain('width:46%');
+  expect(html80).toContain('width:22%');
+  s.settings.width='58';
+  const order58=checkout(s,admin,{...input(),key:crypto.randomUUID()},true);
+  const html58=receiptHtml(order58,'counter');
+  expect(html58).toContain('@page{size:58mm auto;margin:0}');
+  expect(html58).toContain('padding:2mm 1.5mm 2mm 1.5mm');
+  expect(html58).toContain('width:42%');
+  expect(html58).toContain('width:23%');
+ });
  it('excludes cancellations and reconciles payments',()=>{const s=initialState();const a=checkout(s,admin,input(),true);checkout(s,admin,{...input(),payment:'UPI'},true);cancel(s,admin,a.id,'Customer changed mind');const r=report(s.orders);expect(r.sales).toBe(12000);expect(r.cancelled).toBe(12000);expect(r.payments.reduce((sum,p)=>sum+p.total,0)).toBe(r.sales);});
  it('enforces service permissions and required reasons',()=>{const s=initialState(),o=checkout(s,cashier,input(),true);expect(()=>cancel(s,cashier,o.id,'Reason')).toThrow();expect(()=>cancel(s,admin,o.id,'')).toThrow();expect(()=>saveItem(s,cashier,s.items[0])).toThrow();expect(()=>saveSettings(s,cashier,s.settings)).toThrow();});
  it('allows cashiers to add products but not edit existing ones',()=>{
@@ -92,7 +110,7 @@ describe('billing rules',()=>{
   const s=initialState(),item=s.items.find(i=>i.name==='Birthday Combo — Medium Load')!;
   const o=checkout(s,admin,{...input(),lines:[{id:item.id,qty:1,notes:'',choices:{'Grill or BBQ':'Grill','Rice or noodles':'Noodles'}}],tendered:54000},true);
   const html=receiptHtml(o,'counter'),served=servedContents(o.lines[0]);
-  expect(o.reference).toBe('CW-1001');expect(o.totals.total).toBe(54000);
+  expect(o.reference).toBe(todayBill(1));expect(o.totals.total).toBe(54000);
   expect(served.contents).toEqual(['Half Grill (1)','Fried Chicken Shawarma (1)','Fried Chicken Burger (1)','Fried Chicken Sandwich (1)','Noodles (1)']);
   expect(html).toContain('Half Grill (1)');expect(html).toContain('Fried Chicken Shawarma (1)');expect(html).toContain('Noodles (1)');
   expect(html).not.toContain('(or)');expect(html).not.toContain('Grill or BBQ:');expect(html).not.toContain('BBQ (1)');
@@ -103,21 +121,24 @@ describe('billing rules',()=>{
   const o=checkout(s,admin,{...input(),lines:[{id:item.id,qty:1,notes:'',choices:{'Grill or BBQ':'BBQ','First rice/noodles':'Rice','Second rice/noodles':'Noodles'}}],tendered:100000},true);
   expect(servedContents(o.lines[0]).contents).toEqual(['Full BBQ (1)','Fried Chicken Shawarma (2)','Fried Chicken Burger (2)','Fried Chicken Sandwich (2)','Rice (1)','Noodles (1)']);
  });
- it('assigns a daily token from 1 without changing invoice numbers or typed token',()=>{
+ it('assigns a daily token from 1 and daily bill numbers from 1',()=>{
   const s=initialState(),first=checkout(s,admin,input(),true),second=checkout(s,admin,{...input(),key:crypto.randomUUID()},true);
-  expect(first.reference).toBe('CW-1001');expect(second.reference).toBe('CW-1002');
+  expect(first.reference).toBe(todayBill(1));expect(second.reference).toBe(todayBill(2));
   expect(first.token).toBe('01');expect(second.token).toBe('01');
   expect(first.dailyToken).toBe(1);expect(second.dailyToken).toBe(2);
-  expect(s.sequence).toBe(1002);
+  expect(s.sequence).toBe(2);
+  const bills=billHistoryByDay(s.orders);
+  expect(bills).toHaveLength(1);
+  expect(billRangeLabel(bills[0].first,bills[0].last)).toBe('CW-0001–CW-0002');
  });
- it('heals a lagging invoice sequence so checkout never reuses a bill number',()=>{
+ it('heals a lagging invoice sequence so checkout never reuses a bill number the same day',()=>{
   const s=initialState();
   const first=checkout(s,admin,input(),true);
-  expect(first.reference).toBe('CW-1001');
-  s.sequence=1000;
+  expect(first.reference).toBe(todayBill(1));
+  s.sequence=0;
   const next=checkout(s,admin,{...input(),key:crypto.randomUUID()},true);
-  expect(next.reference).toBe('CW-1002');
-  expect(s.sequence).toBe(1002);
+  expect(next.reference).toBe(todayBill(2));
+  expect(s.sequence).toBe(2);
  });
  it('amends a paid bill quantity without changing invoice number or breaking cancel',()=>{
   const s=initialState();
@@ -150,12 +171,15 @@ describe('billing rules',()=>{
   expect(corrected.tendered).toBeGreaterThanOrEqual(corrected.totals.total);
   expect(corrected.change).toBe(corrected.tendered-corrected.totals.total);
  });
- it('resets the daily token each local day and keeps the monthly order total',()=>{
+ it('resets the daily token and bill number each local day and keeps the monthly order total',()=>{
   const s=initialState(),first=checkout(s,admin,input(),true);
+  expect(first.reference).toBe(todayBill(1));
   const yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);
   first.created=yesterday.toISOString();
+  first.reference=`CW-${billDayKey(localDate(yesterday.toISOString()))}-0001`;
   const second=checkout(s,admin,{...input(),key:crypto.randomUUID()},true);
-  expect(second.dailyToken).toBe(1);expect(second.reference).toBe('CW-1002');
+  expect(second.dailyToken).toBe(1);expect(second.reference).toBe(todayBill(1));
+  expect(formatBillNumber(second.reference)).toBe('CW-0001');
   const lastMonth=new Date();lastMonth.setMonth(lastMonth.getMonth()-1);
   first.created=lastMonth.toISOString();
   const days=tokenHistoryByDay(s.orders),months=monthlyOrderTotals(s.orders);
