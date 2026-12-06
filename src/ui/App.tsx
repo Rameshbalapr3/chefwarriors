@@ -9,6 +9,7 @@ import {SalesReports} from './SalesReports';
 import {Expenses} from './Expenses';
 import {SettingsForm} from './SettingsForm';
 import {AppUpdateCard} from './AppUpdateCard';
+import {CloudSyncCard} from './CloudSyncCard';
 import {StaffAccountsCard,AuditLogCard} from './StaffAndAudit';
 import {ResponsiveSelect} from './ResponsiveSelect';
 import {browserServices} from '../adapters/browser/services';
@@ -71,7 +72,7 @@ export function App(){
 
 
  return <div className={`shell${navExpanded?' nav-expanded':''}${page==='Billing'?' billing-shell':''}`}><header className="topbar"><div className="brand"><div className="client-logo" role="img" aria-label="The Chef Warriors logo"/><div><strong>The Chef <em>Warriors</em></strong><small>{TAGLINE}</small></div></div><div className="search"><Search size={19}/><input aria-label={page==='Orders'?'Search orders':'Search menu items'} placeholder={page==='Orders'?'Search invoice or token…':(page==='Billing'||page==='Menu / Products'?'Search menu items…':'Jump to menu search…')} value={page==='Orders'?historySearch:search} onChange={e=>{const value=e.target.value;if(page==='Orders'){setHistorySearch(value);return;}setSearch(value);if(page!=='Menu / Products'){setCategory('All');if(page!=='Billing')setPage('Billing');}}}/><kbd>⌕</kbd></div><div className="header-date"><Clock size={17}/>{new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}<span className="header-time">{new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}</span></div><div className="profile"><span className="avatar"><ChefHat size={21}/></span><div><b>{session.username}</b><small>{admin?'Administrator':'Restaurant staff'}</small></div>{admin&&<button title="Settings" aria-label="Open settings" onClick={()=>setPage('Settings')}><SettingsIcon size={19}/></button>}</div></header>
- <aside className="sidebar" aria-label="Main navigation"><button className="nav-toggle" aria-label={navExpanded?'Collapse navigation':'Expand navigation'} title={navExpanded?'Collapse navigation':'Expand navigation'} aria-expanded={navExpanded} onClick={()=>setNavExpanded(value=>!value)}><ChevronRight size={18}/></button><div><small className="nav-label">WORKSPACE</small><nav>{menu.map(([name,Icon])=><button key={name} className={page===name?'active':''} aria-label={name} title={name} onClick={()=>{setPage(name);setSearch('');setCategory('All');}}><Icon size={21}/><span aria-hidden="true">{name}</span>{page===name&&<ChevronRight size={16}/>}</button>)}</nav></div><div className="modebar"><span><span className="status-dot"/>{api.mode==='browser'?(import.meta.env.VITE_POS_CLOUD==='true'?'CLOUD WEB':'LOCAL SERVER'):'LOCAL DESKTOP'}</span><p className="app-version" title={`Chef Warriors POS v${APP_VERSION}`}>v{APP_VERSION}</p><button title="Sign out" onClick={()=>void act(async()=>{await unwrap(api.logout());setSession(null);setState(null);},'Signed out',true)}><LogOut size={14}/>Sign out</button></div></aside>
+ <aside className="sidebar" aria-label="Main navigation"><button className="nav-toggle" aria-label={navExpanded?'Collapse navigation':'Expand navigation'} title={navExpanded?'Collapse navigation':'Expand navigation'} aria-expanded={navExpanded} onClick={()=>setNavExpanded(value=>!value)}><ChevronRight size={18}/></button><div><small className="nav-label">WORKSPACE</small><nav>{menu.map(([name,Icon])=><button key={name} className={page===name?'active':''} aria-label={name} title={name} onClick={()=>{setPage(name);setSearch('');setCategory('All');}}><Icon size={21}/><span aria-hidden="true">{name}</span>{page===name&&<ChevronRight size={16}/>}</button>)}</nav></div><div className="modebar"><span><span className="status-dot"/>{api.mode==='browser'?(cloudWeb?`CLOUD WEB · ${state.desktopStatus?.lastSeen&&(Date.now()-Date.parse(state.desktopStatus.lastSeen)<60_000)?'POS ONLINE':'POS OFFLINE'}`:'LOCAL SERVER'):'LOCAL DESKTOP'}</span><p className="app-version" title={`Chef Warriors POS v${APP_VERSION}`}>v{APP_VERSION}</p><button title="Sign out" onClick={()=>void act(async()=>{await unwrap(api.logout());setSession(null);setState(null);},'Signed out',true)}><LogOut size={14}/>Sign out</button></div></aside>
  <main ref={workspaceRef} className="workspace" data-mobile-pane={mobilePane}>
  {error&&<div role="alert" className="error banner">{error}<button aria-label="Dismiss error" onClick={()=>setError('')}><X size={18}/></button></div>}
  {page==='Billing'?<><div className="mobile-billing-tabs" aria-label="Billing view"><button className={mobilePane==='menu'?'selected':''} aria-pressed={mobilePane==='menu'} onClick={()=>setMobilePane('menu')}>Menu</button><button className={mobilePane==='order'?'selected':''} aria-pressed={mobilePane==='order'} onClick={()=>setMobilePane('order')}>Order ({cart.reduce((sum,line)=>sum+line.qty,0)}) · {money(total.total)}</button></div><div className="billing-layout"><section className="menu-area">
@@ -112,7 +113,7 @@ export function App(){
  <section className="settings-page">
   <div className="settings-hero"><h1>Settings</h1><p>Shop · printer · backup · staff · audit</p></div>
   {admin?<>
-   <SettingsForm settings={state.settings} cloud={cloudWeb} onSave={async s=>{await unwrap(api.saveSettings(s));await refresh();}} printers={()=>unwrap(api.printers())} test={kind=>unwrap(api.testPrinter(kind))}/>
+   <SettingsForm settings={state.settings} cloud={cloudWeb} desktopStatus={state.desktopStatus} onSave={async s=>{await unwrap(api.saveSettings(s));await refresh();}} printers={()=>unwrap(api.printers())} test={kind=>unwrap(api.testPrinter(kind))}/>
    <div className="settings-extra">
     <section className="settings-card">
      <h2>Backup</h2>
@@ -122,6 +123,7 @@ export function App(){
       <button type="button" disabled={api.mode==='browser'} onClick={()=>setReason({title:'Restore a database backup',hint:'Restoring replaces the live database and signs out all users. A safety backup is created first.',action:async()=>{await unwrap(api.restore());setSession(null);setState(null);},skipRefresh:true})}>Restore</button>
      </div>
     </section>
+    <CloudSyncCard api={api} cloud={cloudWeb} desktopStatus={state.desktopStatus} unwrap={unwrap} act={act}/>
     <AppUpdateCard api={api} unwrap={unwrap} act={act}/>
     <StaffAccountsCard api={api} session={session} unwrap={unwrap} act={act}/>
     <AuditLogCard audit={state.audit||[]}/>

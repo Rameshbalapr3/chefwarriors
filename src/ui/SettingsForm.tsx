@@ -1,13 +1,14 @@
 import {useEffect,useRef,useState} from 'react';
 import {Printer,RotateCcw,Save} from 'lucide-react';
-import type {Settings} from '../domain/model';
+import type {DesktopStatus,Settings} from '../domain/model';
 import {ResponsiveSelect} from './ResponsiveSelect';
 
-export function SettingsForm({settings,cloud=false,onSave,printers,test}:{settings:Settings;cloud?:boolean;onSave:(value:Settings)=>Promise<void>;printers:()=>Promise<string[]>;test:(kind:'counter'|'kitchen')=>Promise<string>}){
+export function SettingsForm({settings,cloud=false,desktopStatus,onSave,printers,test}:{settings:Settings;cloud?:boolean;desktopStatus?:DesktopStatus;onSave:(value:Settings)=>Promise<void>;printers:()=>Promise<string[]>;test:(kind:'counter'|'kitchen')=>Promise<string>}){
  const [draft,setDraft]=useState(settings),[saved,setSaved]=useState(settings),[devices,setDevices]=useState<string[]>([]),[busy,setBusy]=useState(''),[error,setError]=useState(''),[message,setMessage]=useState('');
  const lock=useRef(false),initialPrinters=useRef(printers);
  const dirty=JSON.stringify(draft)!==JSON.stringify(saved);
- const printerNames=[...new Set([...devices,draft.counter].filter(Boolean))];
+ const desktopOnline=desktopStatus?.lastSeen?(Date.now()-Date.parse(desktopStatus.lastSeen)<60_000):false;
+ const printerNames=[...new Set([...(cloud?(desktopStatus?.printers||[]):[]),...devices,draft.counter].filter(Boolean))];
  useEffect(()=>{if(!dirty&&JSON.stringify(settings)!==JSON.stringify(saved)){setDraft(settings);setSaved(settings);}},[settings,dirty,saved]);
  useEffect(()=>{if(cloud)return;let active=true;void initialPrinters.current().then(list=>{if(active)setDevices(list);}).catch(e=>{if(active)setError(String(e));});return()=>{active=false;};},[cloud]);
  function change<K extends keyof Settings>(key:K,value:Settings[K]){setDraft(current=>({...current,[key]:value}));setMessage('');}
@@ -32,21 +33,18 @@ export function SettingsForm({settings,cloud=false,onSave,printers,test}:{settin
    <section className="settings-card">
     <div className="settings-card-head">
      <h2>Bill printer</h2>
-     {!cloud&&<button type="button" onClick={()=>void run('refresh',async()=>{setDevices(await printers());return 'Printer list refreshed.';})}><RotateCcw size={18}/>{busy==='refresh'?'…':'Refresh'}</button>}
+     <button type="button" onClick={()=>void run('refresh',async()=>{const list=await printers();setDevices(list);return list.length?`Found ${list.length} printer(s) from Shop PC.`:'No printers synced from Shop Desktop yet.';})}><RotateCcw size={18}/>{busy==='refresh'?'…':'Refresh'}</button>
     </div>
-    {cloud?<div className="settings-grid">
-     <label className="settings-span">Synced Shop Desktop printer
-      <input value={draft.counter||'Not assigned on Shop Desktop yet'} readOnly aria-readonly="true"/>
-     </label>
-    </div>:<div className="settings-grid settings-printer-row">
+    {cloud&&<p className="settings-note">{desktopOnline?`Shop PC Online (${desktopStatus!.hostname}) · ${printerNames.length} printer(s)`:desktopStatus?`Shop PC Offline (${desktopStatus.hostname}) — open Chef Warriors POS on Shop PC`:'Shop Desktop POS not linked to Cloud yet — connect Cloud sync on Shop PC Settings.'}</p>}
+    <div className="settings-grid settings-printer-row">
      <label className="settings-span">Printer
       <ResponsiveSelect searchable value={draft.counter} placeholder="Not assigned" onChange={value=>change('counter',value)} options={[{value:'',label:'Not assigned'},...printerNames.map(name=>({value:name,label:name}))]}/>
      </label>
-     <button type="button" className="settings-test" disabled={dirty||!saved.counter||!!busy} onClick={()=>void run('counter',()=>test('counter'))}>
+     <button type="button" className="settings-test" disabled={dirty||!saved.counter||!!busy||(cloud&&!desktopOnline)} onClick={()=>void run('counter',()=>test('counter'))}>
       <Printer size={18}/>{busy==='counter'?'Sending…':'Test print'}
      </button>
-    </div>}
-    <p className="settings-note">{cloud?(draft.counter?`Bills printed from any phone or web browser print on ${draft.counter} while the Shop Desktop POS app is open.`:'Browsers cannot access USB printers directly. Open Chef Warriors POS Desktop on the Shop PC, assign TVS RP 3230 in Settings -> Bill printer, and Save.'):(dirty?'Save first, then test.':draft.counter?`Printing to ${draft.counter} · 2 copies per sale`:'Choose a printer, save, then test.')}</p>
+    </div>
+    <p className="settings-note">{dirty?'Save first, then test.':saved.counter?(cloud?(desktopOnline?`Printing to ${saved.counter} via ${desktopStatus!.hostname} · 2 copies per sale`:`Assigned to ${saved.counter} (open Shop Desktop POS to print)`):`Printing to ${saved.counter} · 2 copies per sale`):'Choose a printer, save, then test.'}</p>
    </section>
   </fieldset>
 

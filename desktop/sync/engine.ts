@@ -1,9 +1,9 @@
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Store} from '../database/store';
-import type {Expense,Order,State} from '../../src/domain/model';
+import type {DesktopStatus,Expense,Order,State} from '../../src/domain/model';
 import {expenseSchema,highestBillNumber,itemSchema,normalizeExpenses,settingsSchema} from '../../src/domain/model';
-import {SupabaseRestClient} from './client';
+import {SupabaseRestClient,type RemoteMeta,type TestPrintMeta,type TestPrintRequest} from './client';
 import type {SupabaseSyncConfig} from './config';
 
 type Cursor={last_push_at:string|null;last_pull_at:string|null;last_remote_updated_at:string|null;dirty:number;revision:number};
@@ -58,10 +58,14 @@ export type CloudSync={
  flushNow:()=>Promise<void>;
  /** Pull only remote queued print jobs and notify the desktop worker. */
  pollPrintQueue:()=>Promise<void>;
+ pushPresence:()=>Promise<void>;
+ getSyncInfo:()=>{lastPushAt:string|null;lastPullAt:string|null};
 };
 
 export type CloudSyncOptions={
  onQueuedJobs?:(ids:string[])=>void;
+ getDesktopStatus?:()=>Promise<DesktopStatus|null>;
+ onTestPrint?:(req:TestPrintRequest)=>Promise<{ok:boolean;detail:string}>;
 };
 
 const JOB_STATE_RANK:Record<State['jobs'][number]['state'],number>={
@@ -88,7 +92,7 @@ function mergeJobState(existing:State['jobs'][number],incoming:State['jobs'][num
 
 export function createNoopCloudSync():CloudSync{
  const noop=async()=>{};
- return {enabled:false,notifyLocalChange(){},start(){},stop(){},flushNow:noop,pollPrintQueue:noop};
+ return {enabled:false,notifyLocalChange(){},start(){},stop(){},flushNow:noop,pollPrintQueue:noop,pushPresence:noop,getSyncInfo:()=>({lastPushAt:null,lastPullAt:null})};
 }
 
 export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:SupabaseRestClient=new SupabaseRestClient(config),options:CloudSyncOptions={}):CloudSync{
@@ -96,9 +100,12 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
  let interval:ReturnType<typeof setInterval>|undefined;
  let queueInterval:ReturnType<typeof setInterval>|undefined;
  let expenseInterval:ReturnType<typeof setInterval>|undefined;
+ let presenceInterval:ReturnType<typeof setInterval>|undefined;
  let running=false;
  let queueRunning=false;
  let expenseRunning=false;
+ let presenceRunning=false;
+ let handledTestPrintId='';
  let stopped=false;
  let applyingRemote=false;
  /** Bumps on every local dirty mark so a mid-push save is not cleared as clean. */
@@ -277,11 +284,11 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
       if(Array.isArray(payload.categories))s.categories=payload.categories as string[];
       if(payload.settings){
        const remoteSettings=settingsSchema.parse(payload.settings);
-       // Desktop owns local Windows spooler printer assignments; keep them when remote meta is empty or stale.
+       // Adopt remote non-empty printer chosen on Cloud Web, while never letting empty remote fields wipe local printer.
        s.settings={
         ...remoteSettings,
-        counter:s.settings.counter||remoteSettings.counter,
-        kitchen:s.settings.kitchen||remoteSettings.kitchen
+        counter:remoteSettings.counter||s.settings.counter,
+        kitchen:remoteSettings.kitchen||s.settings.kitchen
        };
       }
       if(typeof payload.catalogVersion==='string')s.catalogVersion=payload.catalogVersion;
@@ -358,12 +365,42 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   }
  }
 
+ async function pushDesktopPresence(){
+  if(presenceRunning||stopped||!options.getDesktopStatus)return;
+  presenceRunning=true;
+  try{
+   const status=await options.getDesktopStatus();
+   if(status)await client.upsertDesktopPresence?.(status);
+  }catch(error){
+   console.warn('POS desktop presence deferred',error instanceof Error?error.message:error);
+  }finally{
+   presenceRunning=false;
+  }
+ }
+
  async function runPrintQueuePoll(){
   // Important: do not require dirty=0. Web/phone print jobs must print even when local sync push is stuck.
   if(queueRunning||running||stopped)return;
   queueRunning=true;
   try{
-   const remoteJobs=await client.listQueuedJobs();
+   const [remoteJobs,testPrintRows]=await Promise.all([
+    client.listQueuedJobs(),
+    options.onTestPrint?(client.getTestPrint?.().catch(()=>[] as RemoteMeta[])??Promise.resolve([] as RemoteMeta[])):Promise.resolve([] as RemoteMeta[])
+   ]);
+   const testMeta=testPrintRows?.[0]?.payload as TestPrintMeta|undefined;
+   const testReq=testMeta?.request;
+   if(testReq?.id&&testReq.id!==handledTestPrintId&&testMeta?.result?.id!==testReq.id&&options.onTestPrint){
+    const requestedAt=Date.parse(testReq.requestedAt||'');
+    if(!Number.isFinite(requestedAt)||Date.now()-requestedAt<120_000){
+     handledTestPrintId=testReq.id;
+     try{
+      const outcome=await options.onTestPrint(testReq);
+      await client.upsertTestPrint?.({result:{id:testReq.id,ok:outcome.ok,detail:outcome.detail,completedAt:new Date().toISOString()}});
+     }catch(error){
+      await client.upsertTestPrint?.({result:{id:testReq.id,ok:false,detail:error instanceof Error?error.message:'Remote test print failed',completedAt:new Date().toISOString()}}).catch(()=>{});
+     }
+    }
+   }
    if(!remoteJobs.length)return;
    const orderIds=[...new Set(remoteJobs.map(j=>j.order_id).filter(Boolean))];
    const remoteOrders=await client.listOrdersByIds(orderIds);
@@ -455,8 +492,10 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
    interval=setInterval(()=>{void cycle();},10000);
    queueInterval=setInterval(()=>{void runPrintQueuePoll();},2000);
    expenseInterval=setInterval(()=>{void runExpensePoll();},3000);
+   presenceInterval=setInterval(()=>{void pushDesktopPresence();},20000);
    void runPrintQueuePoll();
    void runExpensePoll();
+   void pushDesktopPresence();
   },
   stop(){
    stopped=true;
@@ -464,8 +503,14 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
    if(interval)clearInterval(interval);
    if(queueInterval)clearInterval(queueInterval);
    if(expenseInterval)clearInterval(expenseInterval);
+   if(presenceInterval)clearInterval(presenceInterval);
   },
   async flushNow(){await cycle();},
-  async pollPrintQueue(){await runPrintQueuePoll();}
+  async pollPrintQueue(){await runPrintQueuePoll();},
+  async pushPresence(){await pushDesktopPresence();},
+  getSyncInfo(){
+   try{const c=readCursor(store.db);return {lastPushAt:c.last_push_at,lastPullAt:c.last_pull_at};}
+   catch{return {lastPushAt:null,lastPullAt:null};}
+  }
  };
 }

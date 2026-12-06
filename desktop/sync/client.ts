@@ -6,6 +6,9 @@ export type RemoteJob={id:string;order_id:string;kind:string;state:string;payloa
 export type RemoteUser={username:string;salt:string;hash:string;role:string;active:boolean;updated_at:string};
 export type RemoteAudit={fingerprint:string;payload:unknown};
 export type RemoteExpense={id:string;shop_id:string;payload:unknown;updated_at:string};
+export type TestPrintRequest={id:string;kind:'counter'|'kitchen';printer:string;requestedAt:string;requestedBy:string};
+export type TestPrintResult={id:string;ok:boolean;detail:string;completedAt:string};
+export type TestPrintMeta={request?:TestPrintRequest;result?:TestPrintResult};
 
 type FetchLike=typeof fetch;
 
@@ -31,6 +34,15 @@ export class SupabaseRestClient{
  }
  upsertMeta(payload:unknown,revision:number){
   return this.request('pos_meta?on_conflict=id',{method:'POST',headers:this.headers({Prefer:'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify({id:this.config.shopId,payload,revision,updated_at:new Date().toISOString()})});
+ }
+ upsertDesktopPresence(payload:unknown){
+  return this.request('pos_meta?on_conflict=id',{method:'POST',headers:this.headers({Prefer:'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify({id:`${this.config.shopId}:desktop`,payload,revision:1,updated_at:new Date().toISOString()})});
+ }
+ getTestPrint(){
+  return this.request<RemoteMeta[]>(`pos_meta?id=eq.${encodeURIComponent(`${this.config.shopId}:test-print`)}&select=id,payload,updated_at,revision`);
+ }
+ upsertTestPrint(payload:TestPrintMeta){
+  return this.request('pos_meta?on_conflict=id',{method:'POST',headers:this.headers({Prefer:'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify({id:`${this.config.shopId}:test-print`,payload,revision:1,updated_at:new Date().toISOString()})});
  }
  upsertOrders(rows:RemoteOrder[]){
   if(!rows.length)return Promise.resolve();

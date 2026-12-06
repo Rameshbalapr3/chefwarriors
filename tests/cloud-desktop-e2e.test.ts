@@ -27,18 +27,25 @@ function createInMemorySupabaseFetch(){
   const prefer=String((init.headers as Record<string,string>|undefined)?.Prefer||'');
 
   if(table==='pos_meta'){
-   if(method==='GET')return json(meta);
+   if(method==='GET'){
+    const idEq=url.searchParams.get('id')?.replace('eq.','');
+    return json(idEq?meta.filter(m=>m.id===idEq):meta);
+   }
    if(method==='POST'){
     const rows=Array.isArray(body)?body:[body];
-    for(const r of rows){meta=[{id:r.id,payload:r.payload,revision:r.revision,updated_at:r.updated_at}];}
-    return prefer.includes('return=representation')?json(meta):empty();
+    const map=new Map(meta.map(m=>[m.id,m]));
+    for(const r of rows)map.set(r.id,{id:r.id,payload:r.payload,revision:r.revision,updated_at:r.updated_at});
+    meta=[...map.values()];
+    return prefer.includes('return=representation')?json(rows.map(r=>map.get(r.id))):empty();
    }
    if(method==='PATCH'){
+    const idEq=url.searchParams.get('id')?.replace('eq.','');
     const revEq=url.searchParams.get('revision')?.replace('eq.','');
-    const matched=meta.filter(m=>!revEq||String(m.revision)===revEq);
+    const matched=meta.filter(m=>(!idEq||m.id===idEq)&&(!revEq||String(m.revision)===revEq));
     if(!matched.length)return json([]);
-    meta=[{...matched[0],...body}];
-    return json(meta);
+    const updated={...matched[0],...body};
+    meta=meta.map(m=>m.id===updated.id?updated:m);
+    return json([updated]);
    }
   }
 
@@ -170,10 +177,14 @@ describe('full-loop Desktop SQLite <-> Cloud Web two-way sync and web printing',
    store.transaction(s=>{s.settings.counter='TVS RP 3230';});
 
    const cfg={url:'https://mock-cloud.supabase.co',serviceKey:'mock-service-role-key',shopId:'default'};
+   const testPrintCalls:string[]=[];
    sync=createCloudSync(store,cfg,new SupabaseRestClient(cfg,mockFetch),{
-    onQueuedJobs:ids=>queuedForPrinter.push(...ids)
+    onQueuedJobs:ids=>queuedForPrinter.push(...ids),
+    getDesktopStatus:async()=>({hostname:'DESKTOP-SLM39BG',printers:['TVS-E RP 3230','Microsoft Print to PDF'],lastSeen:new Date().toISOString(),appVersion:'1.5.3'}),
+    onTestPrint:async req=>{testPrintCalls.push(`${req.kind}:${req.printer}`);return {ok:true,detail:`Printed on ${req.printer}`};}
    });
    store.onCommitted=()=>sync!.notifyLocalChange();
+   await sync.pushPresence();
 
    // 1. Desktop creates an order -> must reflect on Cloud Web
    const desktopOrder=store.transaction(s=>checkout(s,actor,{
@@ -237,10 +248,24 @@ describe('full-loop Desktop SQLite <-> Cloud Web two-way sync and web printing',
    expect(store.read().jobs.find(j=>j.id===webJobs[1].id)?.state).toBe('queued');
    expect(queuedForPrinter).toContain(webJobs[1].id);
 
-   // 4. Saving settings from Cloud Web with empty printer fields must preserve Desktop's TVS RP 3230 assignment
+   // 4. Cloud Web sees synced Shop Desktop printers, can switch printer, and runs remote test print
+   const webPrinters=(await invokeCloudPos('printers',[],actor)).result as string[];
+   expect(webPrinters).toEqual(['TVS-E RP 3230','Microsoft Print to PDF']);
+
    await invokeCloudPos('saveSettings',[{...webState2.settings,shop:'The Chef Warriors',counter:'',kitchen:''}],actor);
    await sync.flushNow();
    expect(store.read().settings.counter).toBe('TVS RP 3230');
+
+   await invokeCloudPos('saveSettings',[{...webState2.settings,shop:'The Chef Warriors',counter:'Microsoft Print to PDF',kitchen:''}],actor);
+   await sync.flushNow();
+   expect(store.read().settings.counter).toBe('Microsoft Print to PDF');
+
+   const remoteTest=invokeCloudPos('testPrinter',['counter'],actor);
+   await new Promise(resolve=>setTimeout(resolve,120));
+   await sync.pollPrintQueue();
+   const testResult=(await remoteTest).result as string;
+   expect(testResult).toContain('Printed on Microsoft Print to PDF');
+   expect(testPrintCalls).toEqual(['counter:Microsoft Print to PDF']);
   }finally{
    sync?.stop();
    store?.close();

@@ -30,7 +30,15 @@ export interface UpdateService {
  /** Desktop preload only — live status while an update downloads. */
  onUpdateStatus?:(callback:(status:AppUpdateStatus)=>void)=>()=>void;
 }
+export type CloudSyncStatus={
+ connected:boolean;
+ shopId:string;
+ url?:string;
+ desktopName?:string;
+ lastPushAt?:string|null;
+ lastPullAt?:string|null;
+};
 export interface Services extends MenuRepository,BillingService,ReportService,SettingsRepository,PrinterService,BackupService,UpdateService {
- mode:'desktop'|'browser';authStatus():Promise<Result<{setup:boolean;session:Session|null}>>;login(username:string,password:string,setup?:boolean):Promise<Result<Session>>;logout():Promise<Result<void>>;switchRole(role:'admin'|'cashier'):Promise<Result<Session>>;reset():Promise<Result<void>>;addUser(username:string,password:string,role?:Role):Promise<Result<void>>;listUsers?():Promise<Result<StaffUser[]>>;setUserActive?(username:string,active:boolean):Promise<Result<void>>;resetUserPassword?(username:string,password:string):Promise<Result<void>>;changePassword?(currentPassword:string,newPassword:string):Promise<Result<void>>;
+ mode:'desktop'|'browser';authStatus():Promise<Result<{setup:boolean;session:Session|null}>>;login(username:string,password:string,setup?:boolean):Promise<Result<Session>>;logout():Promise<Result<void>>;switchRole(role:'admin'|'cashier'):Promise<Result<Session>>;reset():Promise<Result<void>>;addUser(username:string,password:string,role?:Role):Promise<Result<void>>;listUsers?():Promise<Result<StaffUser[]>>;setUserActive?(username:string,active:boolean):Promise<Result<void>>;resetUserPassword?(username:string,password:string):Promise<Result<void>>;changePassword?(currentPassword:string,newPassword:string):Promise<Result<void>>;getCloudSyncStatus?():Promise<Result<CloudSyncStatus>>;connectCloudSync?(config:{url:string;serviceKey:string;shopId?:string}):Promise<Result<CloudSyncStatus>>;
 }
 declare global {interface Window {pos?:Services}}

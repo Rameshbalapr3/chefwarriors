@@ -1,22 +1,61 @@
 import {app,BrowserWindow,ipcMain,dialog,screen} from 'electron';
+import {hostname} from 'node:os';
 import {join} from 'node:path';
 import {existsSync,mkdirSync,readdirSync,unlinkSync,writeFileSync} from 'node:fs';
 import {z} from 'zod';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {startBrowserServer,type ClientContext} from './browser-server';
-import type {Result} from '../src/contracts/services';
+import type {CloudSyncStatus,Result} from '../src/contracts/services';
 import {Store} from './database/store';
 import {dispatch,printThermalHtml} from './printing/printer';
 import * as engine from '../src/application/engine';
 import {amendOrderSchema,checkoutSchema,expenseSchema,itemSchema,settingsSchema,type Session,type Job} from '../src/domain/model';
 import {expenseBillHtml} from '../src/domain/receipt';
-import {loadSyncEnv,readSupabaseSyncConfig} from './sync/config';
+import {loadSyncEnv,readSupabaseSyncConfig,writeSupabaseSyncConfig,type SupabaseSyncConfig} from './sync/config';
 import {createCloudSync,createNoopCloudSync,type CloudSync} from './sync/engine';
 import {SupabaseRestClient} from './sync/client';
 import {checkForUpdate,downloadUpdate,getUpdateStatus,installUpdate,setupAutoUpdater} from './updater';
 if(!app.isPackaged&&process.env.POS_TEST_DATA)app.setPath('userData',process.env.POS_TEST_DATA);
 let store:Store,win:BrowserWindow,maintenance=false,databaseClosed=false;const activePrints=new Set<string>();const loginAttempts=new Map<string,{count:number;lockedUntil:number}>();
 let cloudSync:CloudSync=createNoopCloudSync();
+let activeSyncConfig:SupabaseSyncConfig|null=null;
+async function listInstalledPrinters(){
+ if(!win||win.isDestroyed())return [];
+ return (await win.webContents.getPrintersAsync()).map(p=>p.name);
+}
+async function runThermalTestPrint(kind:'counter'|'kitchen',printerOverride?:string){
+ const s=store.read();
+ const fallback=kind==='kitchen'?(s.settings.sharedPrinter?s.settings.counter:(s.settings.kitchen||s.settings.counter)):s.settings.counter;
+ const targetPrinter=printerOverride||fallback;
+ const order={id:'test',reference:'TEST PRINT — NOT AN ORDER',key:'test-print',created:new Date().toISOString(),state:'paid' as const,type:'Takeaway' as const,token:'TEST ONLY',payment:'Cash' as const,tendered:0,change:0,lines:[{...s.items[0],name:'TEST ONLY — do not prepare',qty:1,price:0,notes:'Printer alignment and wrapping check'}],totals:{subtotal:0,discount:0,tax:0,rounding:0,total:0},settings:s.settings};
+ return dispatch(order,{id:'test',orderId:'test',kind,printer:targetPrinter,copy:false,reason:'Labelled printer test',state:'queued',attempts:[]});
+}
+function startCloudSyncWithConfig(syncConfig:SupabaseSyncConfig|null){
+ cloudSync.stop();
+ activeSyncConfig=syncConfig;
+ if(!syncConfig){cloudSync=createNoopCloudSync();return;}
+ cloudSync=createCloudSync(store,syncConfig,new SupabaseRestClient(syncConfig),{
+  onQueuedJobs:ids=>dispatchRemoteQueuedJobs(ids),
+  getDesktopStatus:async()=>({hostname:hostname(),printers:await listInstalledPrinters(),lastSeen:new Date().toISOString(),appVersion:app.getVersion()}),
+  onTestPrint:async req=>{
+   const result=await runThermalTestPrint(req.kind,req.printer);
+   store.transaction(s=>engine.audit(s,{username:req.requestedBy||'web-admin',role:'admin'},'printer-test',req.kind,result.detail));
+   return {ok:result.state==='submitted',detail:result.detail};
+  }
+ });
+ cloudSync.start();
+}
+function currentCloudSyncStatus():CloudSyncStatus{
+ const info=cloudSync.getSyncInfo();
+ return {
+  connected:cloudSync.enabled&&!!activeSyncConfig,
+  shopId:activeSyncConfig?.shopId||'default',
+  url:activeSyncConfig?.url,
+  desktopName:hostname(),
+  lastPushAt:info.lastPushAt,
+  lastPullAt:info.lastPullAt
+ };
+}
 const pendingPrints=new Set<Promise<unknown>>();
 const requestContext=new AsyncLocalStorage<ClientContext>();
 const desktopClient:ClientContext={session:null,transport:'desktop'};
@@ -96,9 +135,9 @@ function register(){const handlers:Record<string,(...args:any[])=>unknown>={
  deleteExpense:id=>store.transaction(s=>engine.deleteExpense(s,auth(),text.parse(id))),
  cancel:(id,reason)=>store.transaction(s=>engine.cancel(s,auth(),text.parse(id),text.parse(reason))),
  amendOrder:async raw=>{const actor=auth(),input=amendOrderSchema.parse(raw);const order=store.transaction(s=>engine.amendOrder(s,actor,input,false));const jobs=store.read().jobs.filter(j=>j.orderId===order.id&&j.state==='queued').slice(-2);const printing=(async()=>{for(const job of jobs){try{await submitPrintJob(job.id);}catch{/* keep remaining jobs */}}})();pendingPrints.add(printing);void printing.finally(()=>pendingPrints.delete(printing));return order;},
- printers:async()=>{admin();return (await win.webContents.getPrintersAsync()).map(p=>p.name);},
+ printers:async()=>{admin();const list=await listInstalledPrinters();void cloudSync.pushPresence();return list;},
  print:(id,reason)=>printJob(text.parse(id),z.string().max(300).optional().parse(reason)),
- testPrinter:async raw=>{const actor=auth();engine.requireAdmin(actor);const kind=z.enum(['counter','kitchen']).parse(raw),s=store.read();const order={id:'test',reference:'TEST PRINT — NOT AN ORDER',key:'test-print',created:new Date().toISOString(),state:'paid' as const,type:'Takeaway' as const,token:'TEST ONLY',payment:'Cash' as const,tendered:0,change:0,lines:[{...s.items[0],name:'TEST ONLY — do not prepare',qty:1,price:0,notes:'Printer alignment and wrapping check'}],totals:{subtotal:0,discount:0,tax:0,rounding:0,total:0},settings:s.settings};const result=await dispatch(order,{id:'test',orderId:'test',kind,printer:s.settings[kind],copy:false,reason:'Labelled printer test',state:'queued',attempts:[]});store.transaction(s=>engine.audit(s,actor,'printer-test',kind,result.detail));if(result.state!=='submitted')throw Error(result.detail);return result.detail;},
+ testPrinter:async raw=>{const actor=auth();engine.requireAdmin(actor);const kind=z.enum(['counter','kitchen']).parse(raw);const result=await runThermalTestPrint(kind);store.transaction(s=>engine.audit(s,actor,'printer-test',kind,result.detail));if(result.state!=='submitted')throw Error(result.detail);return result.detail;},
  printExpenseBill:async raw=>{
   const actor=auth();engine.requireAdmin(actor);
   const input=z.object({
@@ -128,7 +167,20 @@ function register(){const handlers:Record<string,(...args:any[])=>unknown>={
  getUpdateStatus:()=>{auth();return getUpdateStatus();},
  checkForUpdate:async()=>{admin();if(client().transport!=='desktop')throw Error('App updates are available only in the desktop POS.');return checkForUpdate();},
  downloadUpdate:async()=>{admin();if(client().transport!=='desktop')throw Error('App updates are available only in the desktop POS.');return downloadUpdate();},
- installUpdate:()=>{admin();if(client().transport!=='desktop')throw Error('App updates are available only in the desktop POS.');if(activePrints.size||pendingPrints.size)throw Error('Wait for print submissions to finish, then install the update.');return installUpdate(()=>!activePrints.size&&!pendingPrints.size&&!maintenance);}
+ installUpdate:()=>{admin();if(client().transport!=='desktop')throw Error('App updates are available only in the desktop POS.');if(activePrints.size||pendingPrints.size)throw Error('Wait for print submissions to finish, then install the update.');return installUpdate(()=>!activePrints.size&&!pendingPrints.size&&!maintenance);},
+ getCloudSyncStatus:()=>{admin();return currentCloudSyncStatus();},
+ connectCloudSync:async raw=>{
+  const actor=admin();
+  const input=z.object({url:z.string().trim().min(8).max(300),serviceKey:z.string().trim().min(20).max(1000),shopId:z.string().trim().max(80).optional()}).parse(raw);
+  const candidate:SupabaseSyncConfig={url:input.url.replace(/\/$/,''),serviceKey:input.serviceKey,shopId:input.shopId||'default'};
+  await new SupabaseRestClient(candidate).getMeta();
+  const saved=writeSupabaseSyncConfig(app.getPath('userData'),candidate);
+  startCloudSyncWithConfig(saved);
+  await cloudSync.pushPresence();
+  void cloudSync.flushNow();
+  store.transaction(s=>engine.audit(s,actor,'cloud-connect',saved.shopId));
+  return currentCloudSyncStatus();
+ }
  };
  const invoke=(method:string,args:unknown[],context:ClientContext):Promise<Result<unknown>>=>requestContext.run(context,async()=>{
   try{if(!Object.hasOwn(handlers,method))throw Error('Unknown POS action');if(maintenance&&method!=='authStatus')throw Error('Database maintenance in progress');return {ok:true as const,data:await handlers[method](...args)};}catch(e){const message=e instanceof z.ZodError?'Invalid input. Check required fields and numeric limits.':e instanceof Error?e.message:'Operation failed';return {ok:false as const,kind:message.includes('permission')||message.includes('Sign in')?'unauthorized' as const:'operational' as const,error:message};}
@@ -143,9 +195,9 @@ if(!app.requestSingleInstanceLock())app.quit();else {
  app.whenReady().then(async()=>{const userData=app.getPath('userData');mkdirSync(join(userData,'backups'),{recursive:true});store=new Store(join(userData,'restaurant.sqlite'));
  loadSyncEnv([join(process.cwd(),'.env'),join(userData,'.env')]);
  const syncConfig=readSupabaseSyncConfig(userData);
- cloudSync=syncConfig?createCloudSync(store,syncConfig,new SupabaseRestClient(syncConfig),{onQueuedJobs:ids=>dispatchRemoteQueuedJobs(ids)}):createNoopCloudSync();
+ startCloudSyncWithConfig(syncConfig);
  store.onCommitted=()=>cloudSync.notifyLocalChange();
- if(cloudSync.enabled){cloudSync.start();if(process.env.POS_TEST_DATA)console.info('POS cloud sync enabled');}
+ if(cloudSync.enabled&&process.env.POS_TEST_DATA)console.info('POS cloud sync enabled');
  if(process.env.POS_TEST_DATA)console.info('POS database opened');if(store.hasUsers()){if(process.env.POS_TEST_DATA)console.info('POS startup backup started');await store.backup(backupName('startup'));if(process.env.POS_TEST_DATA)console.info('POS startup backup completed');const files=readdirSync(join(userData,'backups')).filter(f=>f.startsWith('startup-')).sort();for(const name of files.slice(0,-10))unlinkSync(join(userData,'backups',name));} const workArea=screen.getPrimaryDisplay().workAreaSize;win=new BrowserWindow({width:Math.min(1440,workArea.width),height:Math.min(920,workArea.height),minWidth:960,minHeight:580,backgroundColor:'#09151e',autoHideMenuBar:true,webPreferences:{preload:join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});if(workArea.width<=1400||workArea.height<=820)win.maximize();win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());win.webContents.session.setPermissionRequestHandler((_w,_p,cb)=>cb(false));const invoke=register();try{mkdirSync(join(userData,'product-photos'),{recursive:true});browserServer=await startBrowserServer({root:join(__dirname,'../dist'),photoRoot:join(userData,'product-photos'),development:!app.isPackaged,port:!app.isPackaged&&process.env.POS_TEST_DATA&&process.env.POS_TEST_BROWSER_PORT?z.coerce.number().int().min(1024).max(65535).parse(process.env.POS_TEST_BROWSER_PORT):undefined,invoke});}catch(e){dialog.showErrorBox('Browser access unavailable',`Desktop billing is available, but the local browser server could not start: ${String(e)}`);}await win.loadFile(join(__dirname,'../dist/index.html'));setupAutoUpdater(win);}).catch(e=>{console.error('POS startup failed',e);dialog.showErrorBox('Cannot start Chef Warriors POS',String(e));app.quit();});
  app.on('second-instance',()=>{if(win){if(win.isMinimized())win.restore();win.focus();}});app.on('window-all-closed',()=>app.quit());app.on('before-quit',event=>{if(databaseClosed)return;if(pendingPrints.size){event.preventDefault();void Promise.allSettled([...pendingPrints]).then(()=>app.quit());return;}databaseClosed=true;cloudSync.stop();browserServer?.close();store?.close();});
 }

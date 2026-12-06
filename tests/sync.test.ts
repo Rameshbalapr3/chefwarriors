@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Store} from '../desktop/database/store';
 import {checkout} from '../src/application/engine';
-import {readSupabaseSyncConfig} from '../desktop/sync/config';
+import {readSupabaseSyncConfig,writeSupabaseSyncConfig} from '../desktop/sync/config';
 import {createCloudSync,createNoopCloudSync} from '../desktop/sync/engine';
 import type {SupabaseRestClient} from '../desktop/sync/client';
 
@@ -20,11 +20,13 @@ describe('optional supabase sync',()=>{
   if(previous.key)process.env.POS_SUPABASE_SERVICE_KEY=previous.key;else delete process.env.POS_SUPABASE_SERVICE_KEY;
  });
 
- it('reads optional userData supabase.json (including UTF-8 BOM) without affecting missing installs',()=>{
+ it('reads optional userData supabase.json (including UTF-8 BOM) and writes clean config',()=>{
   const dir=mkdtempSync(join(tmpdir(),'cw-sync-cfg-'));
   try{
    writeFileSync(join(dir,'supabase.json'),'\uFEFF'+JSON.stringify({url:'https://example.supabase.co',serviceKey:'service-role-test-key',shopId:'shop-1'}));
    expect(readSupabaseSyncConfig(dir)).toEqual({url:'https://example.supabase.co',serviceKey:'service-role-test-key',shopId:'shop-1'});
+   writeSupabaseSyncConfig(dir,{url:'https://next.supabase.co/',serviceKey:'service-role-next-key-1234',shopId:'default'});
+   expect(readSupabaseSyncConfig(dir)).toEqual({url:'https://next.supabase.co',serviceKey:'service-role-next-key-1234',shopId:'default'});
   }finally{rmSync(dir,{recursive:true,force:true});}
  });
 
@@ -370,6 +372,16 @@ describe('optional supabase sync',()=>{
    expect(after.settings.shop).toBe('Chef Warriors Updated');
    expect(after.settings.counter).toBe('TVS RP 3230');
    expect(after.settings.kitchen).toBe('Kitchen Printer');
+
+   // Selecting a printer on Cloud Web updates the Desktop printer when non-empty
+   remoteMeta={
+    ...remoteMeta,
+    revision:3,
+    updated_at:'2026-12-06T12:10:00.000Z',
+    payload:{...remoteMeta.payload,settings:{...current.settings,shop:'Chef Warriors Updated',counter:'TVS-E RP 3230',kitchen:''}}
+   };
+   await sync.flushNow();
+   expect(store.read().settings.counter).toBe('TVS-E RP 3230');
   }finally{
    sync?.stop();
    store?.close();

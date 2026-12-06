@@ -34,7 +34,9 @@ export type Role='admin'|'cashier';
 export type StaffUser={username:string;role:Role;active:boolean};
 export const expenseSchema=z.object({id:z.string().min(1),date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/,'Use YYYY-MM-DD'),amount:z.number().int().min(1).max(100000000),category:z.string().trim().min(1).max(40),note:z.string().trim().max(200).optional()});
 export type Expense=z.infer<typeof expenseSchema>;
-export type State={version:1;catalogVersion?:string;items:Item[];categories:string[];orders:Order[];jobs:Job[];settings:Settings;sequence:number;expenses:Expense[];audit:{at:string;actor:string;action:string;record:string;reason:string}[]};
+export const desktopStatusSchema=z.object({hostname:z.string().max(120),printers:z.array(z.string().max(200)).max(50),lastSeen:z.string().max(60),appVersion:z.string().max(40).optional()});
+export type DesktopStatus=z.infer<typeof desktopStatusSchema>;
+export type State={version:1;catalogVersion?:string;items:Item[];categories:string[];orders:Order[];jobs:Job[];settings:Settings;sequence:number;expenses:Expense[];audit:{at:string;actor:string;action:string;record:string;reason:string}[];desktopStatus?:DesktopStatus};
 export type Session={role:Role;username:string};
 export const money=(paise:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:paise%100?2:0}).format(paise/100);
 export function calculate(lines:{price:number;qty:number}[],discount:number,taxRate:number,rounding:Settings['rounding']):Money {

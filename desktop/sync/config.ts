@@ -1,5 +1,5 @@
-import {existsSync,readFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
 
 export type SupabaseSyncConfig={url:string;serviceKey:string;shopId:string};
 
@@ -35,4 +35,18 @@ export function readSupabaseSyncConfig(userData?:string):SupabaseSyncConfig|null
  const shopId=(process.env.POS_SUPABASE_SHOP_ID||'default').trim()||'default';
  if(!url||!serviceKey)return null;
  return {url,serviceKey,shopId};
+}
+
+export function writeSupabaseSyncConfig(userData:string,config:SupabaseSyncConfig):SupabaseSyncConfig{
+ const clean:SupabaseSyncConfig={
+  url:config.url.trim().replace(/\/$/,''),
+  serviceKey:config.serviceKey.trim(),
+  shopId:(config.shopId||'default').trim()||'default'
+ };
+ if(!/^https:\/\/\S+/.test(clean.url))throw Error('Enter a valid https:// Supabase project URL.');
+ if(clean.serviceKey.length<20)throw Error('Enter a valid Supabase service role key.');
+ const target=join(userData,'supabase.json');
+ mkdirSync(dirname(target),{recursive:true});
+ writeFileSync(target,JSON.stringify({url:clean.url,serviceKey:clean.serviceKey,shopId:clean.shopId},null,2),'utf8');
+ return clean;
 }

@@ -1,7 +1,7 @@
 import {createHash,randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
 import * as engine from '../../src/application/engine';
-import {amendOrderSchema,checkoutSchema,expenseSchema,highestBillNumber,itemSchema,normalizeExpenses,settingsSchema,type Role,type Session,type StaffUser,type State} from '../../src/domain/model';
+import {amendOrderSchema,checkoutSchema,desktopStatusSchema,expenseSchema,highestBillNumber,itemSchema,normalizeExpenses,settingsSchema,type DesktopStatus,type Role,type Session,type StaffUser,type State} from '../../src/domain/model';
 import {initialState} from '../../src/domain/seed';
 import {readSupabaseEnv,sb,sbOptional,type SupabaseEnv} from './supabase';
 
@@ -70,11 +70,12 @@ async function loadStateWithRevision(env:SupabaseEnv,includeAudit=false):Promise
   meta=(await sb<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=id,payload,revision,updated_at`))[0];
  }
  const payload=meta.payload as Partial<State>;
- const [orders,jobs,expenseRows,auditRows]=await Promise.all([
+ const [orders,jobs,expenseRows,auditRows,desktopRows]=await Promise.all([
   loadAllOrders(env),
   sb<JobRow[]>(env,`pos_print_jobs?select=id,order_id,kind,state,payload&order=updated_at.desc&limit=2000`),
   sbOptional<ExpenseRow[]>(env,`pos_expenses?shop_id=eq.${encodeURIComponent(env.shopId)}&select=id,shop_id,payload,updated_at&order=updated_at.desc`,[]),
-  includeAudit?sbOptional<AuditRow[]>(env,'pos_audit?select=payload&limit=300',[]):Promise.resolve([] as AuditRow[])
+  includeAudit?sbOptional<AuditRow[]>(env,'pos_audit?select=payload&limit=300',[]):Promise.resolve([] as AuditRow[]),
+  sbOptional<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(`${env.shopId}:desktop`)}&select=id,payload,revision,updated_at`,[])
  ]);
  let expenses=normalizeExpenses(expenseRows.map(row=>row.payload));
  // One-time move of legacy expenses that lived inside pos_meta.payload.
@@ -89,6 +90,7 @@ async function loadStateWithRevision(env:SupabaseEnv,includeAudit=false):Promise
  const parsedJobs=jobs.map(row=>row.payload as State['jobs'][number]).filter(j=>j&&(orderIds.has(j.orderId)||j.state==='queued'||j.state==='submitting'));
  const items=Array.isArray(payload.items)?payload.items as State['items']:initialState().items;
  const audit=auditRows.map(r=>r.payload).filter(a=>a&&typeof a.at==='string').sort((a,b)=>a.at.localeCompare(b.at));
+ const desktopParsed=desktopStatusSchema.safeParse(desktopRows[0]?.payload);
  const state:State={
   version:1,
   catalogVersion:typeof payload.catalogVersion==='string'?payload.catalogVersion:initialState().catalogVersion,
@@ -99,7 +101,8 @@ async function loadStateWithRevision(env:SupabaseEnv,includeAudit=false):Promise
   expenses,
   orders:parsedOrders,
   jobs:parsedJobs,
-  audit
+  audit,
+  ...(desktopParsed.success?{desktopStatus:desktopParsed.data}:{})
  };
  state.sequence=highestBillNumber(state.orders,state.sequence);
  return {state,revision:Number(meta.revision||1)};
@@ -406,10 +409,39 @@ export async function invokeCloudPos(method:string,args:unknown[],session:Sessio
    await persistCloudAudit(env,state.audit.slice(beforeAudit));
    return {result:job,session};
   }
-  case 'printers':
-  case 'testPrinter':
+  case 'printers':{
+   admin();
+   const rows=await sbOptional<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(`${env.shopId}:desktop`)}&select=id,payload,revision,updated_at`,[]);
+   const parsed=desktopStatusSchema.safeParse(rows[0]?.payload);
+   return {result:parsed.success?parsed.data.printers:[],session};
+  }
+  case 'testPrinter':{
+   const actor=admin();
+   const kind=z.enum(['counter','kitchen']).parse(args[0]);
+   const {state}=await loadStateWithRevision(env,false);
+   const desktop=state.desktopStatus;
+   const seenAt=desktop?.lastSeen?Date.parse(desktop.lastSeen):NaN;
+   if(!desktop||!Number.isFinite(seenAt)||Date.now()-seenAt>60_000){
+    throw Error('Shop desktop POS is offline. Open Chef Warriors POS on the shop PC and try again.');
+   }
+   const printer=kind==='kitchen'?(state.settings.sharedPrinter?state.settings.counter:(state.settings.kitchen||state.settings.counter)):state.settings.counter;
+   if(!printer)throw Error('Select and save the Bill printer in Settings first.');
+   const requestId=crypto.randomUUID();
+   const reqPayload={request:{id:requestId,kind,printer,requestedAt:new Date().toISOString(),requestedBy:actor.username}};
+   await sb(env,'pos_meta?on_conflict=id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({id:`${env.shopId}:test-print`,payload:reqPayload,revision:1,updated_at:new Date().toISOString()})});
+   for(let i=0;i<3;i++){
+    await new Promise(resolve=>setTimeout(resolve,1500));
+    const check=await sbOptional<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(`${env.shopId}:test-print`)}&select=id,payload,revision,updated_at`,[]);
+    const res=(check[0]?.payload as {result?:{id?:string;ok?:boolean;detail?:string}}|undefined)?.result;
+    if(res?.id===requestId){
+     if(!res.ok)throw Error(res.detail||'Shop desktop printer failed.');
+     return {result:res.detail||`Printed on ${desktop.hostname} (${printer})`,session};
+    }
+   }
+   return {result:`Test print queued for ${desktop.hostname} (${printer}). Check paper output.`,session};
+  }
   case 'printExpenseBill':
-   throw Error('Printers are available only on the desktop POS. Keep the shop desktop open for remote bill printing.');
+   throw Error('Use the shop desktop POS to print expense reports.');
   case 'backup':
   case 'restore':
    throw Error('Use Backup & recovery in the desktop POS for database export or restore.');
