@@ -294,4 +294,49 @@ describe('optional supabase sync',()=>{
    rmSync(dir,{recursive:true,force:true});
   }
  });
+
+ it('re-queues and dispatches a locally failed job when web explicitly requests a retry',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-sync-retry-'));
+  let store:Store|undefined;
+  let sync:ReturnType<typeof createCloudSync>|undefined;
+  const order=sampleOrder('retry-bill-1','CW-20261206-0001','retry-key-1');
+  const failedJob={
+   id:'retry-job-1',orderId:order.id,kind:'counter' as const,state:'failed' as const,
+   printer:'Bill',copy:false,reason:'',attempts:[{at:'2026-12-06T10:00:00.000Z',outcome:'Printer offline'}]
+  };
+  const remoteOrders=[{id:order.id,reference:order.reference,request_key:order.key,payload:order,updated_at:order.created}];
+  let remoteJobs:any[]=[{id:failedJob.id,order_id:failedJob.orderId,kind:failedJob.kind,state:failedJob.state,payload:failedJob,updated_at:'2026-12-06T10:00:00.000Z'}];
+  const seen:string[][]=[];
+  const client=mockClient({
+   async listOrders(){return remoteOrders;},
+   async listJobs(){return remoteJobs;},
+   async listQueuedJobs(){return remoteJobs.filter(j=>j.state==='queued');},
+   async listOrdersByIds(ids:string[]){return remoteOrders.filter(o=>ids.includes(o.id));}
+  });
+  try{
+   store=new Store(join(dir,'db.sqlite'));
+   store.addUser('manager','a-unique-long-password','admin');
+   sync=createCloudSync(store,{url:'https://example.supabase.co',serviceKey:'key',shopId:'default'},client,{
+    onQueuedJobs:ids=>seen.push([...ids])
+   });
+   store.onCommitted=()=>sync!.notifyLocalChange();
+   await sync.flushNow();
+   await sync.flushNow(); // pulls order & failedJob locally
+   expect(store.read().jobs.find(j=>j.id==='retry-job-1')?.state).toBe('failed');
+
+   const retriedPayload={
+    ...failedJob,
+    state:'queued' as const,
+    attempts:[...failedJob.attempts,{at:'2026-12-06T10:05:00.000Z',outcome:'Queued from web for retry'}]
+   };
+   remoteJobs=[{...remoteJobs[0],state:'queued',payload:retriedPayload,updated_at:'2026-12-06T10:05:00.000Z'}];
+   await sync.pollPrintQueue();
+   expect(store.read().jobs.find(j=>j.id==='retry-job-1')?.state).toBe('queued');
+   expect(seen).toEqual([['retry-job-1']]);
+  }finally{
+   sync?.stop();
+   store?.close();
+   rmSync(dir,{recursive:true,force:true});
+  }
+ });
 });

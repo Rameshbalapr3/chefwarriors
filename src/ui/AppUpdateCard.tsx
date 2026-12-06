@@ -52,7 +52,7 @@ export function AppUpdateCard({api,unwrap,act}:Props){
    <div className="settings-extra-actions">
     <button type="button" disabled={!desktop||busy||status.state==='checking'||status.state==='downloading'} onClick={()=>void run(()=>unwrap(api.checkForUpdate()),'Update check finished')}>Check for updates</button>
     <button type="button" disabled={!desktop||busy||(status.state!=='available'&&status.state!=='error')} onClick={()=>void run(()=>unwrap(api.downloadUpdate()),'Update downloaded')}>Download</button>
-    <button type="button" className="primary" disabled={!desktop||busy||status.state!=='ready'} onClick={()=>void run(()=>unwrap(api.installUpdate()),'Restarting to install update')}>Install & restart</button>
+    <button type="button" className={desktop&&!busy&&status.state==='ready'?'primary':undefined} disabled={!desktop||busy||status.state!=='ready'} onClick={()=>void run(()=>unwrap(api.installUpdate()),'Restarting to install update')}>Install & restart</button>
    </div>
   </section>
  );

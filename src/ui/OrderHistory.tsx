@@ -5,7 +5,7 @@ import {csvCell,formatBillNumber,inCashierBusinessDay,localDate,money,type Job,t
 type Props={orders:Order[];jobs:Job[];admin:boolean;query:string;setQuery:(value:string)=>void;view:(order:Order)=>void;cancel:(order:Order)=>void;amend:(order:Order)=>void};
 const printLabels:Record<Job['state'],string>={queued:'Queued',submitting:'Sending',submitted:'Submitted',failed:'Failed',unknown:'Check printer',preview:'Demo preview'};
 const orderDate=(value:string)=>new Date(value).toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
-const orderTime=(value:string)=>new Date(value).toLocaleString('en-IN',{hour:'2-digit',minute:'2-digit'});
+const orderShortDateTime=(value:string)=>new Date(value).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
 
 export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend}:Props){
  const [from,setFrom]=useState(''),[to,setTo]=useState(''),[status,setStatus]=useState('all'),[payment,setPayment]=useState('all'),[type,setType]=useState('all'),[sort,setSort]=useState('newest'),[expanded,setExpanded]=useState<string|null>(null),[datesOpen,setDatesOpen]=useState(false);
@@ -67,6 +67,8 @@ export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend
     <button type="button" className={status==='cancelled'?'active':''} onClick={()=>toggle(status,'cancelled',setStatus)}>Cancelled</button>
     <button type="button" className={payment==='Cash'?'active':''} onClick={()=>toggle(payment,'Cash',setPayment)}>Cash</button>
     <button type="button" className={payment==='UPI'?'active':''} onClick={()=>toggle(payment,'UPI',setPayment)}>UPI</button>
+    <button type="button" className={payment==='Card'?'active':''} onClick={()=>toggle(payment,'Card',setPayment)}>Card</button>
+    <button type="button" className={payment==='Online App'?'active':''} onClick={()=>toggle(payment,'Online App',setPayment)}>Online App</button>
     <button type="button" className={type==='Takeaway'?'active':''} onClick={()=>toggle(type,'Takeaway',setType)}>Takeaway</button>
     <button type="button" className={type==='Dine-in'?'active':''} onClick={()=>toggle(type,'Dine-in',setType)}>Dine-in</button>
     <button type="button" className={sort==='total-high'?'active':''} onClick={()=>setSort(sort==='total-high'?'newest':'total-high')}>Highest</button>
@@ -89,7 +91,7 @@ export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend
      <button type="button" className="order-ticket-main" aria-expanded={open} aria-controls={`order-details-${o.id}`} onClick={()=>setExpanded(open?null:o.id)}>
       <div className="order-ticket-id">
        <strong>{formatBillNumber(o.reference)}</strong>
-       <small>{orderTime(o.created)}</small>
+       <small>{orderShortDateTime(o.created)}</small>
       </div>
       <div className="order-ticket-meta">
        <span>{o.type}</span>

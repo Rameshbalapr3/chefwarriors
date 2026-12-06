@@ -9,7 +9,7 @@ export type ClientContext={session:Session|null;transport:'desktop'|'browser'};
 export const BROWSER_PORT=17373;
 export const BROWSER_URL=`http://127.0.0.1:${BROWSER_PORT}`;
 const COOKIE='cw_pos_session',TTL=8*60*60*1000,MAX_BODY=1024*1024; // allow product photo uploads (data URLs)
-const METHODS=new Set(['authStatus','login','logout','state','checkout','cancel','amendOrder','saveItem','saveCategory','saveSettings','saveExpense','deleteExpense','printers','print','testPrinter','printExpenseBill','addUser']);
+const METHODS=new Set(['authStatus','login','logout','state','checkout','cancel','amendOrder','saveItem','deleteItem','saveCategory','deleteCategory','saveSettings','saveExpense','deleteExpense','printers','print','testPrinter','printExpenseBill','addUser','listUsers','setUserActive','resetUserPassword','changePassword']);
 type BrowserSession={context:ClientContext;expires:number};
 
 // Loopback only: this is the same-machine browser interface, not a LAN service.
@@ -78,5 +78,5 @@ export async function startBrowserServer(options:{root:string;photoRoot?:string;
  });
  server.requestTimeout=15000;server.headersTimeout=10000;
  await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',()=>{server.removeListener('error',reject);resolve();});});
- return {url:localUrl,invalidateSessions(){for(const entry of sessions.values())entry.context.session=null;sessions.clear();},close(){sessions.clear();server.close();server.closeAllConnections();}};
+ return {url:localUrl,invalidateSessions(){for(const entry of sessions.values())entry.context.session=null;sessions.clear();},invalidateUserSessions(username:string){for(const [id,entry] of sessions){if(entry.context.session?.username===username){entry.context.session=null;sessions.delete(id);}}},close(){sessions.clear();server.close();server.closeAllConnections();}};
 }

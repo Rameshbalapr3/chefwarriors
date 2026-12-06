@@ -19,10 +19,12 @@ export function SettingsForm({settings,onSave,printers,test}:{settings:Settings;
     <div className="settings-grid">
      <label>Restaurant name<input value={draft.shop} required maxLength={80} onChange={e=>change('shop',e.target.value)}/></label>
      <label>Phone<input type="tel" value={draft.phone} maxLength={30} onChange={e=>change('phone',e.target.value)}/></label>
+     <label>GSTIN (optional)<input value={draft.gstin||''} maxLength={30} placeholder="Printed on bills when set" onChange={e=>change('gstin',e.target.value)}/></label>
      <label className="settings-span">Address<textarea value={draft.address} maxLength={200} rows={2} onChange={e=>change('address',e.target.value)}/></label>
-     <label>Paper width<ResponsiveSelect value={draft.width} onChange={value=>change('width',value as Settings['width'])} options={[{value:'80',label:'80 mm'},{value:'58',label:'58 mm'}]}/></label>
+     <label>Paper width<ResponsiveSelect value={draft.width} onChange={value=>change('width',value as Settings['width'])} options={[{value:'80',label:'80 mm (3-inch)'},{value:'58',label:'58 mm (2-inch)'}]}/></label>
      <label>Tax %<input type="number" value={draft.taxRate} min="0" max="100" step="0.01" required onChange={e=>change('taxRate',Number(e.target.value))}/></label>
      <label>Rounding<ResponsiveSelect value={draft.rounding} onChange={value=>change('rounding',value as Settings['rounding'])} options={[{value:'paise',label:'Nearest paise'},{value:'rupee',label:'Nearest rupee'}]}/></label>
+     <label className="checkbox settings-span"><input type="checkbox" checked={!!draft.enableKOT} onChange={e=>change('enableKOT',e.target.checked)}/>Print Kitchen Ticket (KOT) automatically on new bills</label>
     </div>
    </section>
 
@@ -43,13 +45,12 @@ export function SettingsForm({settings,onSave,printers,test}:{settings:Settings;
    </section>
   </fieldset>
 
-  {(dirty||busy||error||message)&&<div className="settings-actions">
-   <span role="status">{busy?'Working…':error?error:message?message:dirty?'Unsaved changes':''}</span>
+  <div className="settings-actions">
+   <span role="status">{busy?'Working…':error?error:message?message:dirty?'Unsaved changes':'All changes saved'}</span>
    <div>
     <button type="button" disabled={!dirty||!!busy} onClick={()=>{setDraft({...saved});setError('');setMessage('');}}>Discard</button>
     <button className="primary" disabled={!dirty||!!busy}><Save size={18}/>{busy==='save'?'Saving…':'Save'}</button>
    </div>
-  </div>}
-  {error&&!(dirty||busy||message)&&<p className="error" role="alert">{error}</p>}
+  </div>
  </form>;
 }

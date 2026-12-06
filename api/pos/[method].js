@@ -655,6 +655,7 @@ __export(util_exports, {
   required: () => required,
   safeExtend: () => safeExtend,
   shallowClone: () => shallowClone,
+  sizeCaps: () => sizeCaps,
   slugify: () => slugify,
   stringifyPrimitive: () => stringifyPrimitive,
   toZod: () => toZod,
@@ -1173,6 +1174,18 @@ function prefixIssues(path, issues) {
 }
 function unwrapMessage(message) {
   return typeof message === "string" ? message : message?.message;
+}
+function sizeCaps(defChecks) {
+  const caps = [];
+  for (const ch of defChecks ?? []) {
+    const d = ch._zod.def;
+    if (!/_(length|size)$|_equals$/.test(d.check))
+      break;
+    const max = d.maximum ?? d.length ?? d.size;
+    if (max >= 0)
+      caps.push([max, ch]);
+  }
+  return caps;
 }
 function attachSchema(issues, start, inst) {
   var _a3;
@@ -2594,7 +2607,7 @@ ${content.join("\n")}
 var version = {
   major: 4,
   minor: 6,
-  patch: 5
+  patch: 7
 };
 
 // node_modules/zod/v4/core/schemas.js
@@ -3350,6 +3363,31 @@ var $ZodDate = /* @__PURE__ */ $constructor("$ZodDate", (inst, def) => {
     return payload;
   };
 });
+function capSize(inst, size) {
+  const caps = sizeCaps(inst._zod.def.checks);
+  if (!caps.length)
+    return;
+  const cap = Math.min(...caps.map((c) => c[0]));
+  const parse3 = inst._zod.parse;
+  inst._zod.parse = (payload, ctx) => {
+    const n = size(payload.value);
+    if (n > cap && !ctx?.skipChecks && ctx?.direction !== "backward") {
+      for (const [max, ch] of sizeCaps(inst._zod.def.checks)) {
+        if (n > max && ch._zod.def.when(payload)) {
+          const start = payload.issues.length;
+          ch._zod.check(payload);
+          payload.issues[start].continue = false;
+          attachSchema(payload.issues, start, inst);
+          return payload;
+        }
+      }
+    }
+    return parse3(payload, ctx);
+  };
+}
+var arraySize = (input2) => Array.isArray(input2) ? input2.length : -1;
+var mapSize = (input2) => input2 instanceof Map ? input2.size : -1;
+var setSize = (input2) => input2 instanceof Set ? input2.size : -1;
 function handleArrayResult(result, final, index) {
   if (result.issues.length) {
     final.issues.push(...prefixIssues(index, result.issues));
@@ -3393,6 +3431,7 @@ var $ZodArray = /* @__PURE__ */ $constructor("$ZodArray", (inst, def) => {
     }
     return payload;
   };
+  capSize(inst, arraySize);
 });
 function handlePropertyResult(result, final, key, input2, optin, optout) {
   const isPresent = key in input2;
@@ -4349,6 +4388,7 @@ var $ZodMap = /* @__PURE__ */ $constructor("$ZodMap", (inst, def) => {
       return Promise.all(proms).then(() => payload);
     return payload;
   };
+  capSize(inst, mapSize);
 });
 function handleMapResult(keyResult, valueResult, final, key, input2, inst, ctx) {
   if (keyResult.issues.length) {
@@ -4415,6 +4455,7 @@ var $ZodSet = /* @__PURE__ */ $constructor("$ZodSet", (inst, def) => {
       return Promise.all(proms).then(() => payload);
     return payload;
   };
+  capSize(inst, setSize);
 });
 function handleSetResult(result, final) {
   if (result.issues.length) {
@@ -13945,9 +13986,15 @@ function generateNullableCheck(doc, ctx, schema, accessor, buildsValue = true) {
   doc.write(`}`);
   return outputVar;
 }
+function generateSizeGate(doc, schema, size) {
+  for (const [max, check2] of sizeCaps(schema._zod.def.checks)) {
+    doc.write(`if (${size} > ${numericOperand(max, check2._zod.def.check)}) return INVALID;`);
+  }
+}
 function generateArrayCheck(doc, ctx, schema, accessor, buildsValue = true) {
   const def = schema._zod.def;
   doc.write(`if (!Array.isArray(${accessor})) return INVALID;`);
+  generateSizeGate(doc, schema, `${accessor}.length`);
   const outputVar = buildsValue ? newVar(ctx) : null;
   const iVar = newVar(ctx);
   const elemVar = newVar(ctx);
@@ -14347,6 +14394,7 @@ function literalPropertyKey(ctx, key) {
 function generateMapCheck(doc, ctx, schema, accessor) {
   const def = schema._zod.def;
   doc.write(`if (!(${accessor} instanceof Map)) return INVALID;`);
+  generateSizeGate(doc, schema, `${accessor}.size`);
   const outputVar = newVar(ctx);
   const kVar = newVar(ctx);
   const valVar = newVar(ctx);
@@ -14363,6 +14411,7 @@ function generateMapCheck(doc, ctx, schema, accessor) {
 function generateSetCheck(doc, ctx, schema, accessor) {
   const def = schema._zod.def;
   doc.write(`if (!(${accessor} instanceof Set)) return INVALID;`);
+  generateSizeGate(doc, schema, `${accessor}.size`);
   const outputVar = newVar(ctx);
   const valVar = newVar(ctx);
   doc.write(`const ${outputVar} = new Set();`);
@@ -19673,19 +19722,21 @@ function date4(params) {
 }
 
 // api/_lib/cloud-pos.ts
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 
 // src/domain/model.ts
 var productPhotoPath = /^product-photos\/[a-zA-Z0-9_.-]+\.jpg$/;
 var productPhotoDataUrl = /^data:image\/jpeg;base64,[A-Za-z0-9+/=\s]+$/;
 var productPhotoHttp = /^https:\/\/\S{8,2000}$/i;
 var itemSchema = external_exports.object({ id: external_exports.string().min(1), name: external_exports.string().trim().min(1).max(100), category: external_exports.string().trim().min(1).max(40), price: external_exports.number().int().min(0).max(1e7), available: external_exports.boolean(), image: external_exports.number().int().min(0).max(15), photo: external_exports.string().max(4e5).refine((value) => productPhotoPath.test(value) || productPhotoDataUrl.test(value) || productPhotoHttp.test(value), "Use a saved product photo, JPEG upload, or cloud photo URL").optional(), description: external_exports.string().max(800).optional(), options: external_exports.array(external_exports.object({ name: external_exports.string().min(1).max(60), values: external_exports.array(external_exports.string().min(1).max(60)).min(1).max(10) })).max(8).optional() });
-var settingsSchema = external_exports.object({ shop: external_exports.string().trim().min(1).max(80), address: external_exports.string().max(200), phone: external_exports.string().max(30), taxRate: external_exports.number().min(0).max(100), rounding: external_exports.enum(["paise", "rupee"]), width: external_exports.enum(["58", "80"]), counter: external_exports.string().max(200), kitchen: external_exports.string().max(200), sharedPrinter: external_exports.boolean() });
-var checkoutSchema = external_exports.object({ key: external_exports.string().min(8).max(100), lines: external_exports.array(external_exports.object({ id: external_exports.string(), lineId: external_exports.string().max(100).optional(), choices: external_exports.record(external_exports.string().max(60), external_exports.string().max(60)).optional(), qty: external_exports.number().int().min(1).max(999), notes: external_exports.string().max(300) })).min(1).max(100), discount: external_exports.number().int().min(0).max(1e8), type: external_exports.enum(["Dine-in", "Takeaway"]), token: external_exports.string().trim().min(1).max(40), payment: external_exports.enum(["Cash", "UPI", "Card"]), tendered: external_exports.number().int().min(0).max(1e8), simulation: external_exports.enum(["preview", "kitchen-failure", "both-fail", "unknown"]).optional() });
+var settingsSchema = external_exports.object({ shop: external_exports.string().trim().min(1).max(80), address: external_exports.string().max(200), phone: external_exports.string().max(30), taxRate: external_exports.number().min(0).max(100), rounding: external_exports.enum(["paise", "rupee"]), width: external_exports.enum(["58", "80"]), counter: external_exports.string().max(200), kitchen: external_exports.string().max(200), sharedPrinter: external_exports.boolean(), gstin: external_exports.string().trim().max(30).optional(), enableKOT: external_exports.boolean().optional() });
+var checkoutSchema = external_exports.object({ key: external_exports.string().min(8).max(100), lines: external_exports.array(external_exports.object({ id: external_exports.string(), lineId: external_exports.string().max(100).optional(), choices: external_exports.record(external_exports.string().max(60), external_exports.string().max(60)).optional(), qty: external_exports.number().int().min(1).max(999), notes: external_exports.string().max(300) })).min(1).max(100), discount: external_exports.number().int().min(0).max(1e8), type: external_exports.enum(["Dine-in", "Takeaway"]), token: external_exports.string().trim().min(1).max(40), payment: external_exports.enum(["Cash", "UPI", "Card", "Online App"]), tendered: external_exports.number().int().min(0).max(1e8), simulation: external_exports.enum(["preview", "kitchen-failure", "both-fail", "unknown"]).optional() });
 var amendOrderSchema = external_exports.object({
   id: external_exports.string().min(1),
   reason: external_exports.string().trim().min(1).max(300),
-  payment: external_exports.enum(["Cash", "UPI", "Card"]).optional(),
+  type: external_exports.enum(["Dine-in", "Takeaway"]).optional(),
+  token: external_exports.string().trim().min(1).max(40).optional(),
+  payment: external_exports.enum(["Cash", "UPI", "Card", "Online App"]).optional(),
   tendered: external_exports.number().int().min(0).max(1e8).optional(),
   lines: external_exports.array(external_exports.object({
     keepIndex: external_exports.number().int().min(0).max(99).optional(),
@@ -19762,6 +19813,7 @@ function normalizeExpenses(value) {
 // src/application/engine.ts
 function requireAdmin(session) {
   if (session.role !== "admin") throw Error("Administrator permission required");
+  return session;
 }
 function audit(s, actor, action, record2, reason = "") {
   s.audit.push({ at: (/* @__PURE__ */ new Date()).toISOString(), actor: actor.username, action, record: record2, reason });
@@ -19791,9 +19843,10 @@ function checkout(s, session, raw, demo) {
     let state = demo ? "preview" : "queued";
     if (demo && input2.simulation === "unknown") state = "unknown";
     else if (demo && (input2.simulation === "both-fail" || input2.simulation === "kitchen-failure" && index === 1)) state = "failed";
-    s.jobs.push({ id: crypto.randomUUID(), orderId: order.id, kind, state, printer: s.settings[kind], copy: false, reason: "", attempts: [] });
+    s.jobs.push({ id: crypto.randomUUID(), orderId: order.id, kind, state, printer: kind === "kitchen" ? s.settings.sharedPrinter ? s.settings.counter : s.settings.kitchen || s.settings.counter : s.settings[kind], copy: false, reason: "", attempts: [] });
   };
   for (let i = 0; i < 2; i++) enqueue("counter", i);
+  if (s.settings.enableKOT) enqueue("kitchen", 0);
   audit(s, session, "checkout", order.id);
   return order;
 }
@@ -19809,6 +19862,21 @@ function saveItem(s, session, input2) {
   requireAdmin(session);
   s.items[i] = item;
   audit(s, session, "menu", item.id);
+}
+function deleteItem(s, session, id) {
+  requireAdmin(session);
+  const i = s.items.findIndex((p) => p.id === id);
+  if (i < 0) throw Error("Product not found");
+  const removed = s.items[i];
+  s.items.splice(i, 1);
+  audit(s, session, "menu-delete", id, removed.name);
+}
+function deleteCategory(s, session, name) {
+  requireAdmin(session);
+  if (!s.categories.includes(name)) throw Error("Category not found");
+  if (s.items.some((i) => i.category === name)) throw Error("Move or remove items in this category before deleting it");
+  s.categories = s.categories.filter((c) => c !== name);
+  audit(s, session, "category-delete", name);
 }
 function saveSettings(s, session, input2) {
   requireAdmin(session);
@@ -19847,7 +19915,8 @@ function amendOrder(s, session, raw, demo) {
     if (row.keepIndex !== void 0) {
       const current = order.lines[row.keepIndex];
       if (!current) throw Error("Invalid bill line");
-      nextLines.push(row.qty === current.qty ? current : { ...current, qty: row.qty });
+      const notes = row.notes !== void 0 ? row.notes.trim() : current.notes;
+      nextLines.push(row.qty === current.qty && notes === current.notes ? current : { ...current, qty: row.qty, notes });
       continue;
     }
     nextLines.push(snapMenuLine(s, { id: row.id, qty: row.qty, choices: row.choices, notes: row.notes }));
@@ -19855,18 +19924,22 @@ function amendOrder(s, session, raw, demo) {
   const variants = nextLines.map((l) => l.id + JSON.stringify(l.notes || ""));
   if (new Set(variants).size !== nextLines.length) throw Error("Duplicate cart lines");
   const payment = input2.payment || order.payment;
-  const beforeSig = order.lines.map(lineFingerprint).join(";") + `|${order.payment}`;
-  const afterSig = nextLines.map(lineFingerprint).join(";") + `|${payment}`;
+  const orderType = input2.type || order.type;
+  const orderToken = input2.token !== void 0 ? input2.token : orderType === "Takeaway" && order.type !== "Takeaway" ? String(order.dailyToken || nextDailyToken(s.orders, order.created)) : order.token;
+  const beforeSig = order.lines.map(lineFingerprint).join(";") + `|${order.payment}|${order.type}|${order.token}`;
+  const afterSig = nextLines.map(lineFingerprint).join(";") + `|${payment}|${orderType}|${orderToken}`;
   if (beforeSig === afterSig) throw Error("Change an item, quantity, or payment before saving");
   const discount = Math.min(order.totals.discount, nextLines.reduce((sum, line) => sum + line.price * line.qty, 0));
   const totals = calculate(nextLines, discount, order.settings.taxRate, order.settings.rounding);
   let tendered = order.tendered;
   if (payment === "Cash") {
     tendered = input2.tendered ?? Math.max(order.tendered, totals.total);
-    if (tendered < totals.total) throw Error("Cash received must cover the new total");
+    if (tendered < totals.total) throw Error("Cash received must cover the total");
   } else tendered = totals.total;
   order.lines = nextLines;
   order.totals = totals;
+  order.type = orderType;
+  order.token = orderToken;
   order.payment = payment;
   order.tendered = tendered;
   order.change = payment === "Cash" ? tendered - totals.total : 0;
@@ -20030,9 +20103,27 @@ async function sbOptional(env, path, fallback, init = {}) {
 }
 
 // api/_lib/cloud-pos.ts
-var CLOUD_ORDER_LIMIT = 400;
+var ORDER_PAGE_SIZE = 1e3;
+var MAX_CLOUD_ORDERS = 2e4;
+var loginAttempts = /* @__PURE__ */ new Map();
 function hashPassword(password, salt) {
   return scryptSync(password, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }).toString("hex");
+}
+function auditFingerprint(entry) {
+  return createHash("sha256").update(JSON.stringify(entry)).digest("hex");
+}
+async function persistCloudAudit(env, entries) {
+  if (!entries.length) return;
+  await sbOptional(env, "pos_audit?on_conflict=fingerprint", void 0, { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(entries.map((a) => ({ fingerprint: auditFingerprint(a), payload: a }))) });
+}
+async function loadAllOrders(env) {
+  const all = [];
+  for (let offset = 0; offset < MAX_CLOUD_ORDERS; offset += ORDER_PAGE_SIZE) {
+    const page = await sb(env, `pos_orders?select=id,reference,request_key,payload&order=updated_at.desc&limit=${ORDER_PAGE_SIZE}&offset=${offset}`);
+    all.push(...page);
+    if (page.length < ORDER_PAGE_SIZE) break;
+  }
+  return all;
 }
 async function ensurePhotoBucket(env) {
   const headers = { apikey: env.serviceKey, Authorization: `Bearer ${env.serviceKey}`, "Content-Type": "application/json" };
@@ -20056,7 +20147,7 @@ async function persistCloudPhoto(env, itemId, photo) {
     return photo;
   }
 }
-async function loadState(env) {
+async function loadStateWithRevision(env, includeAudit = false) {
   const metaRows = await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=id,payload,revision,updated_at`);
   let meta3 = metaRows[0];
   if (!meta3) {
@@ -20065,10 +20156,11 @@ async function loadState(env) {
     meta3 = (await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=id,payload,revision,updated_at`))[0];
   }
   const payload = meta3.payload;
-  const [orders, jobs, expenseRows] = await Promise.all([
-    sb(env, `pos_orders?select=id,reference,request_key,payload&order=updated_at.desc&limit=${CLOUD_ORDER_LIMIT}`),
-    sb(env, `pos_print_jobs?select=id,order_id,kind,state,payload&order=updated_at.desc&limit=800`),
-    sbOptional(env, `pos_expenses?shop_id=eq.${encodeURIComponent(env.shopId)}&select=id,shop_id,payload,updated_at&order=updated_at.desc`, [])
+  const [orders, jobs, expenseRows, auditRows] = await Promise.all([
+    loadAllOrders(env),
+    sb(env, `pos_print_jobs?select=id,order_id,kind,state,payload&order=updated_at.desc&limit=2000`),
+    sbOptional(env, `pos_expenses?shop_id=eq.${encodeURIComponent(env.shopId)}&select=id,shop_id,payload,updated_at&order=updated_at.desc`, []),
+    includeAudit ? sbOptional(env, "pos_audit?select=payload&limit=300", []) : Promise.resolve([])
   ]);
   let expenses = normalizeExpenses(expenseRows.map((row) => row.payload));
   if (!expenses.length) {
@@ -20086,6 +20178,7 @@ async function loadState(env) {
   const orderIds = new Set(parsedOrders.map((o) => o.id));
   const parsedJobs = jobs.map((row) => row.payload).filter((j) => j && (orderIds.has(j.orderId) || j.state === "queued" || j.state === "submitting"));
   const items = Array.isArray(payload.items) ? payload.items : initialState().items;
+  const audit2 = auditRows.map((r) => r.payload).filter((a) => a && typeof a.at === "string").sort((a, b) => a.at.localeCompare(b.at));
   const state = {
     version: 1,
     catalogVersion: typeof payload.catalogVersion === "string" ? payload.catalogVersion : initialState().catalogVersion,
@@ -20096,14 +20189,33 @@ async function loadState(env) {
     expenses,
     orders: parsedOrders,
     jobs: parsedJobs,
-    audit: []
+    audit: audit2
   };
   state.sequence = highestBillNumber(state.orders, state.sequence);
-  return state;
+  return { state, revision: Number(meta3.revision || 1) };
 }
-async function saveMeta(env, state, revision) {
+async function loadState(env, includeAudit = false) {
+  return (await loadStateWithRevision(env, includeAudit)).state;
+}
+var ConcurrentConflictError = class extends Error {
+};
+async function saveMetaChecked(env, state, expectedRevision) {
   const payload = { version: state.version, catalogVersion: state.catalogVersion, items: state.items, categories: state.categories, settings: state.settings, sequence: state.sequence };
-  await sb(env, "pos_meta?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ id: env.shopId, payload, revision, updated_at: (/* @__PURE__ */ new Date()).toISOString() }) });
+  const updated = await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&revision=eq.${expectedRevision}`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ payload, revision: expectedRevision + 1, updated_at: (/* @__PURE__ */ new Date()).toISOString() }) });
+  if (!Array.isArray(updated) || !updated.length) throw new ConcurrentConflictError("Another terminal updated POS data. Retrying\u2026");
+}
+async function withMetaRetry(env, fn) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { state, revision } = await loadStateWithRevision(env, false);
+    try {
+      return await fn(state, revision);
+    } catch (e) {
+      if (e instanceof ConcurrentConflictError && attempt < 2) continue;
+      if (e instanceof ConcurrentConflictError) throw Error("POS data was updated simultaneously by another user. Please retry.");
+      throw e;
+    }
+  }
+  throw Error("POS data was updated simultaneously. Please retry.");
 }
 async function upsertExpenses(env, expenses) {
   if (!expenses.length) return;
@@ -20136,12 +20248,16 @@ async function invokeCloudPos(method, args, session) {
   switch (method) {
     case "authStatus": {
       const users = await listUsers(env);
-      return { result: { setup: users.length === 0, session }, session };
+      const activeSession = session && users.some((u) => u.username === session.username && u.active) ? session : null;
+      return { result: { setup: users.length === 0, session: activeSession }, session: activeSession, clearSession: !!session && !activeSession };
     }
     case "login": {
       const username = external_exports.string().min(3).max(40).parse(args[0]);
       const password = external_exports.string().min(12).max(128).parse(args[1]);
       const setup = Boolean(args[2]);
+      const attemptKey = username.toLowerCase();
+      const attempt = loginAttempts.get(attemptKey);
+      if (attempt && Date.now() < attempt.lockedUntil) throw Error("Too many attempts. Wait one minute.");
       const users = await listUsers(env);
       if (setup) {
         if (users.length) throw Error("Administrator already configured");
@@ -20151,7 +20267,13 @@ async function invokeCloudPos(method, args, session) {
       }
       const row = (await listUsers(env)).find((u) => u.username === username && u.active);
       const computed = Buffer.from(hashPassword(password, String(row?.salt || "dummy-salt")), "hex");
-      if (!row || !timingSafeEqual(computed, Buffer.from(String(row.hash), "hex"))) throw Error("Invalid credentials");
+      if (!row || !timingSafeEqual(computed, Buffer.from(String(row.hash), "hex"))) {
+        const nextCount = (attempt?.count || 0) + 1;
+        if (nextCount >= 5) loginAttempts.set(attemptKey, { count: 0, lockedUntil: Date.now() + 6e4 });
+        else loginAttempts.set(attemptKey, { count: nextCount, lockedUntil: 0 });
+        throw Error("Invalid credentials");
+      }
+      loginAttempts.delete(attemptKey);
       const next = { username: row.username, role: row.role };
       return { result: next, session: next };
     }
@@ -20159,45 +20281,52 @@ async function invokeCloudPos(method, args, session) {
       return { result: void 0, session: null, clearSession: true };
     case "state": {
       const actor = authed();
-      const state = await loadState(env);
+      const state = await loadState(env, actor.role === "admin");
       if (actor.role === "cashier") state.audit = [];
       return { result: state, session };
     }
     case "checkout": {
       const actor = authed();
       const input2 = checkoutSchema.parse(args[0]);
-      const state = await loadState(env);
-      const existing = state.orders.find((o) => o.key === input2.key);
-      if (existing) return { result: existing, session };
-      const order = checkout(state, actor, input2, false);
-      const metaRows = await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-      const revision = Number(metaRows[0]?.revision || 1) + 1;
-      await saveMeta(env, state, revision);
-      await upsertOrder(env, order);
-      await upsertJobs(env, state.jobs.filter((j) => j.orderId === order.id));
+      const order = await withMetaRetry(env, async (state, revision) => {
+        const existing = state.orders.find((o) => o.key === input2.key);
+        if (existing) return existing;
+        const beforeAudit = state.audit.length;
+        const created = checkout(state, actor, input2, false);
+        await saveMetaChecked(env, state, revision);
+        await upsertOrder(env, created);
+        await upsertJobs(env, state.jobs.filter((j) => j.orderId === created.id));
+        await persistCloudAudit(env, state.audit.slice(beforeAudit));
+        return created;
+      });
       return { result: order, session };
     }
     case "cancel": {
       const actor = authed();
       const id = external_exports.string().parse(args[0]);
       const reason = external_exports.string().max(300).parse(args[1]);
-      const state = await loadState(env);
-      cancel(state, actor, id, reason);
-      const order = state.orders.find((o) => o.id === id);
-      const metaRows = await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-      await saveMeta(env, state, Number(metaRows[0]?.revision || 1) + 1);
-      await upsertOrder(env, order);
+      await withMetaRetry(env, async (state, revision) => {
+        const beforeAudit = state.audit.length;
+        cancel(state, actor, id, reason);
+        const order = state.orders.find((o) => o.id === id);
+        await saveMetaChecked(env, state, revision);
+        await upsertOrder(env, order);
+        await persistCloudAudit(env, state.audit.slice(beforeAudit));
+      });
       return { result: void 0, session };
     }
     case "amendOrder": {
       const actor = authed();
       const input2 = amendOrderSchema.parse(args[0]);
-      const state = await loadState(env);
-      const order = amendOrder(state, actor, input2, false);
-      const metaRows = await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-      await saveMeta(env, state, Number(metaRows[0]?.revision || 1) + 1);
-      await upsertOrder(env, order);
-      await upsertJobs(env, state.jobs.filter((j) => j.orderId === order.id && j.state === "queued").slice(-2));
+      const order = await withMetaRetry(env, async (state, revision) => {
+        const beforeAudit = state.audit.length;
+        const amended = amendOrder(state, actor, input2, false);
+        await saveMetaChecked(env, state, revision);
+        await upsertOrder(env, amended);
+        await upsertJobs(env, state.jobs.filter((j) => j.orderId === amended.id && j.state === "queued").slice(-2));
+        await persistCloudAudit(env, state.audit.slice(beforeAudit));
+        return amended;
+      });
       return { result: order, session };
     }
     case "saveItem": {
@@ -20205,57 +20334,137 @@ async function invokeCloudPos(method, args, session) {
       const incoming = itemSchema.parse(args[0]);
       const photo = await persistCloudPhoto(env, incoming.id, incoming.photo);
       const item = itemSchema.parse(photo && photo !== incoming.photo ? { ...incoming, photo } : incoming);
-      const state = await loadState(env);
-      saveItem(state, actor, item);
-      const metaRows = await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-      await saveMeta(env, state, Number(metaRows[0]?.revision || 1) + 1);
+      await withMetaRetry(env, async (state, revision) => {
+        const beforeAudit = state.audit.length;
+        saveItem(state, actor, item);
+        await saveMetaChecked(env, state, revision);
+        await persistCloudAudit(env, state.audit.slice(beforeAudit));
+      });
+      return { result: void 0, session };
+    }
+    case "deleteItem": {
+      const actor = authed();
+      const id = external_exports.string().min(1).max(300).parse(args[0]);
+      await withMetaRetry(env, async (state, revision) => {
+        const beforeAudit = state.audit.length;
+        deleteItem(state, actor, id);
+        await saveMetaChecked(env, state, revision);
+        await persistCloudAudit(env, state.audit.slice(beforeAudit));
+      });
       return { result: void 0, session };
     }
     case "saveCategory": {
-      admin();
+      const actor = admin();
       const name = external_exports.string().trim().min(1).max(40).parse(args[0]);
       const previous = external_exports.string().max(40).optional().parse(args[1]);
-      const state = await loadState(env);
-      if (state.categories.includes(name)) throw Error("Category name already exists");
-      if (previous) {
-        if (!state.categories.includes(previous)) throw Error("Category not found");
-        state.categories = state.categories.map((c) => c === previous ? name : c);
-        state.items.forEach((i) => {
-          if (i.category === previous) i.category = name;
-        });
-      } else state.categories.push(name);
-      audit(state, authed(), "category", name);
-      const metaRows = await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-      await saveMeta(env, state, Number(metaRows[0]?.revision || 1) + 1);
+      await withMetaRetry(env, async (state, revision) => {
+        const beforeAudit = state.audit.length;
+        if (state.categories.includes(name)) throw Error("Category name already exists");
+        if (previous) {
+          if (!state.categories.includes(previous)) throw Error("Category not found");
+          state.categories = state.categories.map((c) => c === previous ? name : c);
+          state.items.forEach((i) => {
+            if (i.category === previous) i.category = name;
+          });
+        } else state.categories.push(name);
+        audit(state, actor, "category", name);
+        await saveMetaChecked(env, state, revision);
+        await persistCloudAudit(env, state.audit.slice(beforeAudit));
+      });
+      return { result: void 0, session };
+    }
+    case "deleteCategory": {
+      const actor = authed();
+      const name = external_exports.string().trim().min(1).max(40).parse(args[0]);
+      await withMetaRetry(env, async (state, revision) => {
+        const beforeAudit = state.audit.length;
+        deleteCategory(state, actor, name);
+        await saveMetaChecked(env, state, revision);
+        await persistCloudAudit(env, state.audit.slice(beforeAudit));
+      });
       return { result: void 0, session };
     }
     case "saveSettings": {
       const actor = authed();
-      const state = await loadState(env);
-      saveSettings(state, actor, settingsSchema.parse(args[0]));
-      const metaRows = await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-      await saveMeta(env, state, Number(metaRows[0]?.revision || 1) + 1);
+      const nextSettings = settingsSchema.parse(args[0]);
+      await withMetaRetry(env, async (state, revision) => {
+        const beforeAudit = state.audit.length;
+        saveSettings(state, actor, nextSettings);
+        await saveMetaChecked(env, state, revision);
+        await persistCloudAudit(env, state.audit.slice(beforeAudit));
+      });
       return { result: void 0, session };
     }
     case "saveExpense": {
-      requireAdmin(authed());
+      const actor = requireAdmin(authed());
       const expense = expenseSchema.parse(args[0]);
       await upsertExpenses(env, [expense]);
+      await persistCloudAudit(env, [{ at: (/* @__PURE__ */ new Date()).toISOString(), actor: actor.username, action: "expense", record: expense.id, reason: expense.category }]);
       return { result: void 0, session };
     }
     case "deleteExpense": {
-      requireAdmin(authed());
+      const actor = requireAdmin(authed());
       const id = external_exports.string().min(1).parse(args[0]);
       await deleteExpenseRow(env, id);
+      await persistCloudAudit(env, [{ at: (/* @__PURE__ */ new Date()).toISOString(), actor: actor.username, action: "expense-delete", record: id, reason: "" }]);
       return { result: void 0, session };
     }
     case "addUser": {
-      admin();
+      const actor = admin();
       const username = external_exports.string().parse(args[0]);
       const password = external_exports.string().parse(args[1]);
+      const role = external_exports.enum(["admin", "cashier"]).optional().parse(args[2]) || "cashier";
       if (!/^[a-zA-Z0-9_.-]{3,40}$/.test(username) || password.length < 12 || password.length > 128) throw Error("Use a 3\u201340 character username and a 12\u2013128 character password");
+      const users = await listUsers(env);
+      if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) throw Error("Username already exists");
       const salt = randomBytes(16).toString("hex");
-      await upsertUser(env, { username, salt, hash: hashPassword(password, salt), role: "cashier", active: true });
+      await upsertUser(env, { username, salt, hash: hashPassword(password, salt), role, active: true });
+      await persistCloudAudit(env, [{ at: (/* @__PURE__ */ new Date()).toISOString(), actor: actor.username, action: `create-${role}`, record: username, reason: "" }]);
+      return { result: void 0, session };
+    }
+    case "listUsers": {
+      admin();
+      const users = await listUsers(env);
+      const list = users.map((u) => ({ username: u.username, role: u.role, active: u.active })).sort((a, b) => a.role.localeCompare(b.role) || a.username.localeCompare(b.username));
+      return { result: list, session };
+    }
+    case "setUserActive": {
+      const actor = admin();
+      const username = external_exports.string().min(1).max(40).parse(args[0]);
+      const active = external_exports.boolean().parse(args[1]);
+      if (!active && username === actor.username) throw Error("You cannot disable your own active account");
+      const users = await listUsers(env);
+      const target = users.find((u) => u.username === username);
+      if (!target) throw Error("Staff account not found");
+      if (!active && target.role === "admin" && users.filter((u) => u.role === "admin" && u.active).length <= 1) throw Error("Keep at least one active administrator");
+      await upsertUser(env, { ...target, active });
+      await persistCloudAudit(env, [{ at: (/* @__PURE__ */ new Date()).toISOString(), actor: actor.username, action: active ? "enable-user" : "disable-user", record: username, reason: "" }]);
+      return { result: void 0, session };
+    }
+    case "resetUserPassword": {
+      const actor = admin();
+      const username = external_exports.string().min(1).max(40).parse(args[0]);
+      const password = external_exports.string().parse(args[1]);
+      if (password.length < 12 || password.length > 128) throw Error("Use a 12\u2013128 character password");
+      const target = (await listUsers(env)).find((u) => u.username === username);
+      if (!target) throw Error("Staff account not found");
+      const salt = randomBytes(16).toString("hex");
+      await upsertUser(env, { ...target, salt, hash: hashPassword(password, salt) });
+      await persistCloudAudit(env, [{ at: (/* @__PURE__ */ new Date()).toISOString(), actor: actor.username, action: "reset-password", record: username, reason: "" }]);
+      return { result: void 0, session };
+    }
+    case "changePassword": {
+      const actor = authed();
+      const current = external_exports.string().parse(args[0]);
+      const next = external_exports.string().parse(args[1]);
+      if (next.length < 12 || next.length > 128) throw Error("Use a 12\u2013128 character password");
+      if (next === current) throw Error("Choose a different password");
+      const target = (await listUsers(env)).find((u) => u.username === actor.username && u.active);
+      const computed = Buffer.from(hashPassword(current, String(target?.salt || "dummy-salt")), "hex");
+      if (!target || !timingSafeEqual(computed, Buffer.from(String(target.hash), "hex"))) throw Error("Invalid credentials");
+      const salt = randomBytes(16).toString("hex");
+      await upsertUser(env, { ...target, salt, hash: hashPassword(next, salt) });
+      await persistCloudAudit(env, [{ at: (/* @__PURE__ */ new Date()).toISOString(), actor: actor.username, action: "change-password", record: actor.username, reason: "" }]);
       return { result: void 0, session };
     }
     case "print": {
@@ -20263,8 +20472,15 @@ async function invokeCloudPos(method, args, session) {
       const id = external_exports.string().parse(args[0]);
       const reason = external_exports.string().max(300).optional().parse(args[1]) || "";
       const state = await loadState(env);
+      const beforeAudit = state.audit.length;
       const job = preparePrint(state, actor, id, reason);
-      await upsertJobs(env, state.jobs.filter((j) => j.id === job.id));
+      if (job.state === "failed") {
+        job.state = "queued";
+        job.attempts.push({ at: (/* @__PURE__ */ new Date()).toISOString(), outcome: "Queued from web for retry" });
+        audit(state, actor, "reprint-retry", job.id);
+      }
+      await upsertJobs(env, [job]);
+      await persistCloudAudit(env, state.audit.slice(beforeAudit));
       return { result: job, session };
     }
     case "printers":

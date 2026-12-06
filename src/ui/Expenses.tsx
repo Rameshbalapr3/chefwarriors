@@ -34,6 +34,7 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
  const [whatFor,setWhatFor]=useState('');
  const [whatOpen,setWhatOpen]=useState(false);
  const [editing,setEditing]=useState<Expense|null>(null);
+ const [expenseDate,setExpenseDate]=useState(today);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
  const whatRef=useRef<HTMLDivElement>(null);
@@ -72,18 +73,16 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
   setEditing(null);
   setWhatFor('');
   setWhatOpen(false);
+  setExpenseDate(today());
   setError('');
-  if(form){
-   form.reset();
-   const dateInput=form.elements.namedItem('date');
-   if(dateInput instanceof HTMLInputElement)dateInput.value=today();
-  }
+  if(form)form.reset();
  }
 
  function startEdit(row:Expense){
   setEditing(row);
   setWhatFor(isPreset(row.category)?row.category:OTHER_WHAT_FOR);
   setWhatOpen(false);
+  setExpenseDate(row.date);
   setError('');
   setDay(row.date);
   setMonth(row.date.slice(0,7));
@@ -236,7 +235,7 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
       </div>
       {showOther&&<label className="expense-span">Type other<input name="otherCategory" required maxLength={40} placeholder="Type expense name…" autoComplete="off" autoFocus defaultValue={editingOther?editing?.category:''}/></label>}
       <label>Amount ₹<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required placeholder="0.00" inputMode="decimal" defaultValue={editing?String(editing.amount/100):''}/></label>
-      <label>Date<input name="date" type="date" required defaultValue={editing?.date||today()} max={today()}/></label>
+      <label>Date<input name="date" type="date" required value={expenseDate} onChange={e=>setExpenseDate(e.target.value||today())} max={today()}/></label>
       <label className="expense-span">Note<input name="note" maxLength={200} placeholder="Optional" defaultValue={editing?.note||''}/></label>
      </div>
      {error&&<p className="error" role="alert">{error}</p>}

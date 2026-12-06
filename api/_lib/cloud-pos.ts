@@ -1,7 +1,7 @@
-import {randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
+import {createHash,randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
 import * as engine from '../../src/application/engine';
-import {amendOrderSchema,checkoutSchema,expenseSchema,highestBillNumber,itemSchema,normalizeExpenses,settingsSchema,type Session,type State} from '../../src/domain/model';
+import {amendOrderSchema,checkoutSchema,expenseSchema,highestBillNumber,itemSchema,normalizeExpenses,settingsSchema,type Role,type Session,type StaffUser,type State} from '../../src/domain/model';
 import {initialState} from '../../src/domain/seed';
 import {readSupabaseEnv,sb,sbOptional,type SupabaseEnv} from './supabase';
 
@@ -10,12 +10,33 @@ type MetaRow={id:string;payload:unknown;revision:number;updated_at:string};
 type OrderRow={id:string;reference:string;request_key:string;payload:unknown};
 type JobRow={id:string;order_id:string;kind:string;state:string;payload:unknown};
 type ExpenseRow={id:string;shop_id:string;payload:unknown;updated_at:string};
+type AuditRow={payload:State['audit'][number]};
 
-/** Keep cloud state payloads small so billing stays fast as history grows. */
-const CLOUD_ORDER_LIMIT=400;
+const ORDER_PAGE_SIZE=1000;
+const MAX_CLOUD_ORDERS=20000;
+const loginAttempts=new Map<string,{count:number;lockedUntil:number}>();
 
 function hashPassword(password:string,salt:string){
  return scryptSync(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024}).toString('hex');
+}
+
+function auditFingerprint(entry:State['audit'][number]){
+ return createHash('sha256').update(JSON.stringify(entry)).digest('hex');
+}
+
+async function persistCloudAudit(env:SupabaseEnv,entries:State['audit']){
+ if(!entries.length)return;
+ await sbOptional(env,'pos_audit?on_conflict=fingerprint',undefined,{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(entries.map(a=>({fingerprint:auditFingerprint(a),payload:a})))});
+}
+
+async function loadAllOrders(env:SupabaseEnv){
+ const all:OrderRow[]=[];
+ for(let offset=0;offset<MAX_CLOUD_ORDERS;offset+=ORDER_PAGE_SIZE){
+  const page=await sb<OrderRow[]>(env,`pos_orders?select=id,reference,request_key,payload&order=updated_at.desc&limit=${ORDER_PAGE_SIZE}&offset=${offset}`);
+  all.push(...page);
+  if(page.length<ORDER_PAGE_SIZE)break;
+ }
+ return all;
 }
 
 async function ensurePhotoBucket(env:SupabaseEnv){
@@ -40,7 +61,7 @@ async function persistCloudPhoto(env:SupabaseEnv,itemId:string,photo:string|unde
  }catch{return photo;}
 }
 
-async function loadState(env:SupabaseEnv):Promise<State>{
+async function loadStateWithRevision(env:SupabaseEnv,includeAudit=false):Promise<{state:State;revision:number}>{
  const metaRows=await sb<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=id,payload,revision,updated_at`);
  let meta=metaRows[0];
  if(!meta){
@@ -49,10 +70,11 @@ async function loadState(env:SupabaseEnv):Promise<State>{
   meta=(await sb<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=id,payload,revision,updated_at`))[0];
  }
  const payload=meta.payload as Partial<State>;
- const [orders,jobs,expenseRows]=await Promise.all([
-  sb<OrderRow[]>(env,`pos_orders?select=id,reference,request_key,payload&order=updated_at.desc&limit=${CLOUD_ORDER_LIMIT}`),
-  sb<JobRow[]>(env,`pos_print_jobs?select=id,order_id,kind,state,payload&order=updated_at.desc&limit=800`),
-  sbOptional<ExpenseRow[]>(env,`pos_expenses?shop_id=eq.${encodeURIComponent(env.shopId)}&select=id,shop_id,payload,updated_at&order=updated_at.desc`,[])
+ const [orders,jobs,expenseRows,auditRows]=await Promise.all([
+  loadAllOrders(env),
+  sb<JobRow[]>(env,`pos_print_jobs?select=id,order_id,kind,state,payload&order=updated_at.desc&limit=2000`),
+  sbOptional<ExpenseRow[]>(env,`pos_expenses?shop_id=eq.${encodeURIComponent(env.shopId)}&select=id,shop_id,payload,updated_at&order=updated_at.desc`,[]),
+  includeAudit?sbOptional<AuditRow[]>(env,'pos_audit?select=payload&limit=300',[]):Promise.resolve([] as AuditRow[])
  ]);
  let expenses=normalizeExpenses(expenseRows.map(row=>row.payload));
  // One-time move of legacy expenses that lived inside pos_meta.payload.
@@ -66,6 +88,7 @@ async function loadState(env:SupabaseEnv):Promise<State>{
  const orderIds=new Set(parsedOrders.map(o=>o.id));
  const parsedJobs=jobs.map(row=>row.payload as State['jobs'][number]).filter(j=>j&&(orderIds.has(j.orderId)||j.state==='queued'||j.state==='submitting'));
  const items=Array.isArray(payload.items)?payload.items as State['items']:initialState().items;
+ const audit=auditRows.map(r=>r.payload).filter(a=>a&&typeof a.at==='string').sort((a,b)=>a.at.localeCompare(b.at));
  const state:State={
   version:1,
   catalogVersion:typeof payload.catalogVersion==='string'?payload.catalogVersion:initialState().catalogVersion,
@@ -76,15 +99,36 @@ async function loadState(env:SupabaseEnv):Promise<State>{
   expenses,
   orders:parsedOrders,
   jobs:parsedJobs,
-  audit:[]
+  audit
  };
  state.sequence=highestBillNumber(state.orders,state.sequence);
- return state;
+ return {state,revision:Number(meta.revision||1)};
 }
 
-async function saveMeta(env:SupabaseEnv,state:State,revision:number){
+async function loadState(env:SupabaseEnv,includeAudit=false):Promise<State>{
+ return (await loadStateWithRevision(env,includeAudit)).state;
+}
+
+class ConcurrentConflictError extends Error{}
+
+async function saveMetaChecked(env:SupabaseEnv,state:State,expectedRevision:number){
  const payload={version:state.version,catalogVersion:state.catalogVersion,items:state.items,categories:state.categories,settings:state.settings,sequence:state.sequence};
- await sb(env,'pos_meta?on_conflict=id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({id:env.shopId,payload,revision,updated_at:new Date().toISOString()})});
+ const updated=await sb<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(env.shopId)}&revision=eq.${expectedRevision}`,{method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify({payload,revision:expectedRevision+1,updated_at:new Date().toISOString()})});
+ if(!Array.isArray(updated)||!updated.length)throw new ConcurrentConflictError('Another terminal updated POS data. Retrying…');
+}
+
+async function withMetaRetry<T>(env:SupabaseEnv,fn:(state:State,revision:number)=>Promise<T>):Promise<T>{
+ for(let attempt=0;attempt<3;attempt++){
+  const {state,revision}=await loadStateWithRevision(env,false);
+  try{
+   return await fn(state,revision);
+  }catch(e){
+   if(e instanceof ConcurrentConflictError&&attempt<2)continue;
+   if(e instanceof ConcurrentConflictError)throw Error('POS data was updated simultaneously by another user. Please retry.');
+   throw e;
+  }
+ }
+ throw Error('POS data was updated simultaneously. Please retry.');
 }
 
 async function upsertExpenses(env:SupabaseEnv,expenses:State['expenses']){
@@ -122,12 +166,16 @@ export async function invokeCloudPos(method:string,args:unknown[],session:Sessio
  switch(method){
   case 'authStatus':{
    const users=await listUsers(env);
-   return {result:{setup:users.length===0,session},session};
+   const activeSession=session&&users.some(u=>u.username===session.username&&u.active)?session:null;
+   return {result:{setup:users.length===0,session:activeSession},session:activeSession,clearSession:!!session&&!activeSession};
   }
   case 'login':{
    const username=z.string().min(3).max(40).parse(args[0]);
    const password=z.string().min(12).max(128).parse(args[1]);
    const setup=Boolean(args[2]);
+   const attemptKey=username.toLowerCase();
+   const attempt=loginAttempts.get(attemptKey);
+   if(attempt&&Date.now()<attempt.lockedUntil)throw Error('Too many attempts. Wait one minute.');
    const users=await listUsers(env);
    if(setup){
     if(users.length)throw Error('Administrator already configured');
@@ -137,7 +185,13 @@ export async function invokeCloudPos(method:string,args:unknown[],session:Sessio
    }
    const row=(await listUsers(env)).find(u=>u.username===username&&u.active);
    const computed=Buffer.from(hashPassword(password,String(row?.salt||'dummy-salt')),'hex');
-   if(!row||!timingSafeEqual(computed,Buffer.from(String(row.hash),'hex')))throw Error('Invalid credentials');
+   if(!row||!timingSafeEqual(computed,Buffer.from(String(row.hash),'hex'))){
+    const nextCount=(attempt?.count||0)+1;
+    if(nextCount>=5)loginAttempts.set(attemptKey,{count:0,lockedUntil:Date.now()+60000});
+    else loginAttempts.set(attemptKey,{count:nextCount,lockedUntil:0});
+    throw Error('Invalid credentials');
+   }
+   loginAttempts.delete(attemptKey);
    const next={username:row.username,role:row.role};
    return {result:next,session:next};
   }
@@ -145,46 +199,52 @@ export async function invokeCloudPos(method:string,args:unknown[],session:Sessio
    return {result:undefined,session:null,clearSession:true};
   case 'state':{
    const actor=authed();
-   const state=await loadState(env);
+   const state=await loadState(env,actor.role==='admin');
    if(actor.role==='cashier')state.audit=[];
    return {result:state,session};
   }
   case 'checkout':{
    const actor=authed();
    const input=checkoutSchema.parse(args[0]);
-   const state=await loadState(env);
-   const existing=state.orders.find(o=>o.key===input.key);
-   if(existing)return {result:existing,session};
-   // Queue real print jobs for the shop desktop worker (remote Dubai/web -> shop printer).
-   const order=engine.checkout(state,actor,input,false);
-   const metaRows=await sb<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-   const revision=Number(metaRows[0]?.revision||1)+1;
-   await saveMeta(env,state,revision);
-   await upsertOrder(env,order);
-   await upsertJobs(env,state.jobs.filter(j=>j.orderId===order.id));
+   const order=await withMetaRetry(env,async(state,revision)=>{
+    const existing=state.orders.find(o=>o.key===input.key);
+    if(existing)return existing;
+    const beforeAudit=state.audit.length;
+    const created=engine.checkout(state,actor,input,false);
+    await saveMetaChecked(env,state,revision);
+    await upsertOrder(env,created);
+    await upsertJobs(env,state.jobs.filter(j=>j.orderId===created.id));
+    await persistCloudAudit(env,state.audit.slice(beforeAudit));
+    return created;
+   });
    return {result:order,session};
   }
   case 'cancel':{
    const actor=authed();
    const id=z.string().parse(args[0]);
    const reason=z.string().max(300).parse(args[1]);
-   const state=await loadState(env);
-   engine.cancel(state,actor,id,reason);
-   const order=state.orders.find(o=>o.id===id)!;
-   const metaRows=await sb<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-   await saveMeta(env,state,Number(metaRows[0]?.revision||1)+1);
-   await upsertOrder(env,order);
+   await withMetaRetry(env,async(state,revision)=>{
+    const beforeAudit=state.audit.length;
+    engine.cancel(state,actor,id,reason);
+    const order=state.orders.find(o=>o.id===id)!;
+    await saveMetaChecked(env,state,revision);
+    await upsertOrder(env,order);
+    await persistCloudAudit(env,state.audit.slice(beforeAudit));
+   });
    return {result:undefined,session};
   }
   case 'amendOrder':{
    const actor=authed();
    const input=amendOrderSchema.parse(args[0]);
-   const state=await loadState(env);
-   const order=engine.amendOrder(state,actor,input,false);
-   const metaRows=await sb<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-   await saveMeta(env,state,Number(metaRows[0]?.revision||1)+1);
-   await upsertOrder(env,order);
-   await upsertJobs(env,state.jobs.filter(j=>j.orderId===order.id&&j.state==='queued').slice(-2));
+   const order=await withMetaRetry(env,async(state,revision)=>{
+    const beforeAudit=state.audit.length;
+    const amended=engine.amendOrder(state,actor,input,false);
+    await saveMetaChecked(env,state,revision);
+    await upsertOrder(env,amended);
+    await upsertJobs(env,state.jobs.filter(j=>j.orderId===amended.id&&j.state==='queued').slice(-2));
+    await persistCloudAudit(env,state.audit.slice(beforeAudit));
+    return amended;
+   });
    return {result:order,session};
   }
   case 'saveItem':{
@@ -192,56 +252,136 @@ export async function invokeCloudPos(method:string,args:unknown[],session:Sessio
    const incoming=itemSchema.parse(args[0]);
    const photo=await persistCloudPhoto(env,incoming.id,incoming.photo);
    const item=itemSchema.parse(photo&&photo!==incoming.photo?{...incoming,photo}:incoming);
-   const state=await loadState(env);
-   engine.saveItem(state,actor,item);
-   const metaRows=await sb<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-   await saveMeta(env,state,Number(metaRows[0]?.revision||1)+1);
+   await withMetaRetry(env,async(state,revision)=>{
+    const beforeAudit=state.audit.length;
+    engine.saveItem(state,actor,item);
+    await saveMetaChecked(env,state,revision);
+    await persistCloudAudit(env,state.audit.slice(beforeAudit));
+   });
+   return {result:undefined,session};
+  }
+  case 'deleteItem':{
+   const actor=authed();
+   const id=z.string().min(1).max(300).parse(args[0]);
+   await withMetaRetry(env,async(state,revision)=>{
+    const beforeAudit=state.audit.length;
+    engine.deleteItem(state,actor,id);
+    await saveMetaChecked(env,state,revision);
+    await persistCloudAudit(env,state.audit.slice(beforeAudit));
+   });
    return {result:undefined,session};
   }
   case 'saveCategory':{
-   admin();
+   const actor=admin();
    const name=z.string().trim().min(1).max(40).parse(args[0]);
    const previous=z.string().max(40).optional().parse(args[1]);
-   const state=await loadState(env);
-   if(state.categories.includes(name))throw Error('Category name already exists');
-   if(previous){
-    if(!state.categories.includes(previous))throw Error('Category not found');
-    state.categories=state.categories.map(c=>c===previous?name:c);
-    state.items.forEach(i=>{if(i.category===previous)i.category=name;});
-   }else state.categories.push(name);
-   engine.audit(state,authed(),'category',name);
-   const metaRows=await sb<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-   await saveMeta(env,state,Number(metaRows[0]?.revision||1)+1);
+   await withMetaRetry(env,async(state,revision)=>{
+    const beforeAudit=state.audit.length;
+    if(state.categories.includes(name))throw Error('Category name already exists');
+    if(previous){
+     if(!state.categories.includes(previous))throw Error('Category not found');
+     state.categories=state.categories.map(c=>c===previous?name:c);
+     state.items.forEach(i=>{if(i.category===previous)i.category=name;});
+    }else state.categories.push(name);
+    engine.audit(state,actor,'category',name);
+    await saveMetaChecked(env,state,revision);
+    await persistCloudAudit(env,state.audit.slice(beforeAudit));
+   });
+   return {result:undefined,session};
+  }
+  case 'deleteCategory':{
+   const actor=authed();
+   const name=z.string().trim().min(1).max(40).parse(args[0]);
+   await withMetaRetry(env,async(state,revision)=>{
+    const beforeAudit=state.audit.length;
+    engine.deleteCategory(state,actor,name);
+    await saveMetaChecked(env,state,revision);
+    await persistCloudAudit(env,state.audit.slice(beforeAudit));
+   });
    return {result:undefined,session};
   }
   case 'saveSettings':{
    const actor=authed();
-   const state=await loadState(env);
-   engine.saveSettings(state,actor,settingsSchema.parse(args[0]));
-   const metaRows=await sb<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
-   await saveMeta(env,state,Number(metaRows[0]?.revision||1)+1);
+   const nextSettings=settingsSchema.parse(args[0]);
+   await withMetaRetry(env,async(state,revision)=>{
+    const beforeAudit=state.audit.length;
+    engine.saveSettings(state,actor,nextSettings);
+    await saveMetaChecked(env,state,revision);
+    await persistCloudAudit(env,state.audit.slice(beforeAudit));
+   });
    return {result:undefined,session};
   }
   case 'saveExpense':{
    // Fast path: do not reload full POS state for a single expense write.
-   engine.requireAdmin(authed());
+   const actor=engine.requireAdmin(authed());
    const expense=expenseSchema.parse(args[0]);
    await upsertExpenses(env,[expense]);
+   await persistCloudAudit(env,[{at:new Date().toISOString(),actor:actor.username,action:'expense',record:expense.id,reason:expense.category}]);
    return {result:undefined,session};
   }
   case 'deleteExpense':{
-   engine.requireAdmin(authed());
+   const actor=engine.requireAdmin(authed());
    const id=z.string().min(1).parse(args[0]);
    await deleteExpenseRow(env,id);
+   await persistCloudAudit(env,[{at:new Date().toISOString(),actor:actor.username,action:'expense-delete',record:id,reason:''}]);
    return {result:undefined,session};
   }
   case 'addUser':{
-   admin();
+   const actor=admin();
    const username=z.string().parse(args[0]);
    const password=z.string().parse(args[1]);
+   const role:Role=z.enum(['admin','cashier']).optional().parse(args[2])||'cashier';
    if(!/^[a-zA-Z0-9_.-]{3,40}$/.test(username)||password.length<12||password.length>128)throw Error('Use a 3–40 character username and a 12–128 character password');
+   const users=await listUsers(env);
+   if(users.some(u=>u.username.toLowerCase()===username.toLowerCase()))throw Error('Username already exists');
    const salt=randomBytes(16).toString('hex');
-   await upsertUser(env,{username,salt,hash:hashPassword(password,salt),role:'cashier',active:true});
+   await upsertUser(env,{username,salt,hash:hashPassword(password,salt),role,active:true});
+   await persistCloudAudit(env,[{at:new Date().toISOString(),actor:actor.username,action:`create-${role}`,record:username,reason:''}]);
+   return {result:undefined,session};
+  }
+  case 'listUsers':{
+   admin();
+   const users=await listUsers(env);
+   const list:StaffUser[]=users.map(u=>({username:u.username,role:u.role,active:u.active})).sort((a,b)=>a.role.localeCompare(b.role)||a.username.localeCompare(b.username));
+   return {result:list,session};
+  }
+  case 'setUserActive':{
+   const actor=admin();
+   const username=z.string().min(1).max(40).parse(args[0]);
+   const active=z.boolean().parse(args[1]);
+   if(!active&&username===actor.username)throw Error('You cannot disable your own active account');
+   const users=await listUsers(env);
+   const target=users.find(u=>u.username===username);
+   if(!target)throw Error('Staff account not found');
+   if(!active&&target.role==='admin'&&users.filter(u=>u.role==='admin'&&u.active).length<=1)throw Error('Keep at least one active administrator');
+   await upsertUser(env,{...target,active});
+   await persistCloudAudit(env,[{at:new Date().toISOString(),actor:actor.username,action:active?'enable-user':'disable-user',record:username,reason:''}]);
+   return {result:undefined,session};
+  }
+  case 'resetUserPassword':{
+   const actor=admin();
+   const username=z.string().min(1).max(40).parse(args[0]);
+   const password=z.string().parse(args[1]);
+   if(password.length<12||password.length>128)throw Error('Use a 12–128 character password');
+   const target=(await listUsers(env)).find(u=>u.username===username);
+   if(!target)throw Error('Staff account not found');
+   const salt=randomBytes(16).toString('hex');
+   await upsertUser(env,{...target,salt,hash:hashPassword(password,salt)});
+   await persistCloudAudit(env,[{at:new Date().toISOString(),actor:actor.username,action:'reset-password',record:username,reason:''}]);
+   return {result:undefined,session};
+  }
+  case 'changePassword':{
+   const actor=authed();
+   const current=z.string().parse(args[0]);
+   const next=z.string().parse(args[1]);
+   if(next.length<12||next.length>128)throw Error('Use a 12–128 character password');
+   if(next===current)throw Error('Choose a different password');
+   const target=(await listUsers(env)).find(u=>u.username===actor.username&&u.active);
+   const computed=Buffer.from(hashPassword(current,String(target?.salt||'dummy-salt')),'hex');
+   if(!target||!timingSafeEqual(computed,Buffer.from(String(target.hash),'hex')))throw Error('Invalid credentials');
+   const salt=randomBytes(16).toString('hex');
+   await upsertUser(env,{...target,salt,hash:hashPassword(next,salt)});
+   await persistCloudAudit(env,[{at:new Date().toISOString(),actor:actor.username,action:'change-password',record:actor.username,reason:''}]);
    return {result:undefined,session};
   }
   case 'print':{
@@ -249,8 +389,16 @@ export async function invokeCloudPos(method:string,args:unknown[],session:Sessio
    const id=z.string().parse(args[0]);
    const reason=z.string().max(300).optional().parse(args[1])||'';
    const state=await loadState(env);
+   const beforeAudit=state.audit.length;
    const job=engine.preparePrint(state,actor,id,reason);
-   await upsertJobs(env,state.jobs.filter(j=>j.id===job.id));
+   // Cloud web cannot print locally; failed retries must re-enter 'queued' so the desktop worker picks them up.
+   if(job.state==='failed'){
+    job.state='queued';
+    job.attempts.push({at:new Date().toISOString(),outcome:'Queued from web for retry'});
+    engine.audit(state,actor,'reprint-retry',job.id);
+   }
+   await upsertJobs(env,[job]);
+   await persistCloudAudit(env,state.audit.slice(beforeAudit));
    return {result:job,session};
   }
   case 'printers':

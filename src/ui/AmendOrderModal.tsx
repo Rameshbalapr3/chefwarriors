@@ -4,7 +4,7 @@ import {calculate,formatBillNumber,money,type AmendOrder,type Item,type Order} f
 import {ResponsiveSelect} from './ResponsiveSelect';
 
 type DraftLine=
- |{key:string;kind:'existing';index:number;item:Order['lines'][number];qty:number}
+ |{key:string;kind:'existing';index:number;item:Order['lines'][number];qty:number;notes:string}
  |{key:string;kind:'menu';item:Item;qty:number;choices:Record<string,string>;notes:string};
 
 type Props={
@@ -14,10 +14,12 @@ type Props={
  save:(input:AmendOrder)=>Promise<void>;
 };
 
-const payments=['Cash','UPI','Card'] as const;
+const payments=['Cash','UPI','Card','Online App'] as const;
 
 export function AmendOrderModal({order,items,close,save}:Props){
- const [lines,setLines]=useState<DraftLine[]>(()=>order.lines.map((item,index)=>({key:`e-${index}`,kind:'existing',index,item,qty:item.qty})));
+ const [lines,setLines]=useState<DraftLine[]>(()=>order.lines.map((item,index)=>({key:`e-${index}`,kind:'existing',index,item,qty:item.qty,notes:item.notes||''})));
+ const [orderType,setOrderType]=useState<Order['type']>(order.type);
+ const [orderToken,setOrderToken]=useState(order.token);
  const [payment,setPayment]=useState<Order['payment']>(order.payment);
  const [reason,setReason]=useState('');
  const [swapKey,setSwapKey]=useState<string|null>(null);
@@ -34,9 +36,10 @@ export function AmendOrderModal({order,items,close,save}:Props){
    return calculate(rows,discount,order.settings.taxRate,order.settings.rounding);
   }catch{return null;}
  },[lines,order]);
- const changed=payment!==order.payment||lines.length!==order.lines.length||lines.some((line,index)=>line.kind!=='existing'||line.index!==index||line.qty!==order.lines[index]?.qty);
+ const changed=payment!==order.payment||orderType!==order.type||(orderType==='Dine-in'&&orderToken.trim()!==order.token)||lines.length!==order.lines.length||lines.some((line,index)=>line.kind!=='existing'||line.index!==index||line.qty!==order.lines[index]?.qty||line.notes!==(order.lines[index]?.notes||''));
 
  function setQty(key:string,qty:number){setLines(rows=>rows.map(line=>line.key===key?{...line,qty}:line));}
+ function setNotes(key:string,notes:string){setLines(rows=>rows.map(line=>line.key===key?{...line,notes}:line));}
  function removeLine(key:string){setLines(rows=>rows.filter(line=>line.key!==key));if(swapKey===key)setSwapKey(null);}
  function putMenuLine(key:string,item:Item,qty:number){
   const choices=Object.fromEntries((item.options||[]).map(option=>[option.name,option.values[0]||'']));
@@ -67,9 +70,11 @@ export function AmendOrderModal({order,items,close,save}:Props){
    await save({
     id:order.id,
     reason:reason.trim(),
+    type:orderType,
+    token:orderType==='Dine-in'?(orderToken.trim()||order.token):String(order.dailyToken||order.token),
     payment,
     lines:lines.map(line=>line.kind==='existing'
-     ?{keepIndex:line.index,qty:line.qty}
+     ?{keepIndex:line.index,qty:line.qty,notes:line.notes}
      :{id:line.item.id,qty:line.qty,choices:line.item.options?.length?line.choices:undefined,notes:line.notes||undefined})
    });
   }catch(e){setError(e instanceof Error?e.message:String(e));setBusy(false);}
@@ -98,12 +103,18 @@ export function AmendOrderModal({order,items,close,save}:Props){
      <ResponsiveSelect searchable value="" placeholder="Choose new product…" disabled={busy} options={menuOptions} onChange={itemId=>{const item=menuItems.find(row=>row.id===itemId);if(item)putMenuLine(line.key,item,line.qty);}} aria-label={`Replace ${line.item.name}`}/>
     </div>}
     {line.kind==='menu'&&!!line.item.options?.length&&<div className="amend-options">{line.item.options.map(option=><label key={option.name}>{option.name}<ResponsiveSelect value={line.choices[option.name]||''} placeholder="Select" options={option.values.map(value=>({value,label:value}))} onChange={value=>setLines(rows=>rows.map(row=>row.key===line.key&&row.kind==='menu'?{...row,choices:{...row.choices,[option.name]:value}}:row))}/></label>)}</div>}
+    <input className="amend-note-input" placeholder="Item note (optional)" maxLength={300} aria-label={`Note for ${line.item.name}`} value={line.notes} onChange={e=>setNotes(line.key,e.target.value)}/>
    </div>)}
   </div>
 
   <div className="amend-add-simple">
    <span>Add item</span>
    <ResponsiveSelect searchable value={addValue} placeholder="+ Add product…" disabled={busy} options={menuOptions} onChange={addItem}/>
+  </div>
+
+  <div className="amend-type-row">
+   <div className="segmented" role="group" aria-label="Order type">{(['Takeaway','Dine-in'] as const).map(t=><button type="button" key={t} className={orderType===t?'selected':''} disabled={busy} onClick={()=>setOrderType(t)}>{t}</button>)}</div>
+   {orderType==='Dine-in'&&<label className="amend-table-label">Table<input value={orderToken} maxLength={40} disabled={busy} onChange={e=>setOrderToken(e.target.value)}/></label>}
   </div>
 
   <div className="amend-payment" role="group" aria-label="Payment">

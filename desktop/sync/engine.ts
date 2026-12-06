@@ -73,8 +73,12 @@ const JOB_STATE_RANK:Record<State['jobs'][number]['state'],number>={
  submitted:4
 };
 
-/** Never let a stale remote row downgrade a local print that already progressed. */
+/** Never let a stale remote row downgrade a local print that already progressed, while allowing explicit web retries of failed jobs. */
 function mergeJobState(existing:State['jobs'][number],incoming:State['jobs'][number]){
+ if(existing.state==='failed'&&incoming.state==='queued'&&(incoming.attempts?.length||0)>(existing.attempts?.length||0)){
+  Object.assign(existing,incoming);
+  return;
+ }
  const existingRank=JOB_STATE_RANK[existing.state]??0;
  const incomingRank=JOB_STATE_RANK[incoming.state]??0;
  if(incomingRank<existingRank)return;
@@ -264,7 +268,7 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
     }
     s.expenses=[...expenseById.values()];
 
-    if(remoteMeta?.payload&&(!cursor.last_remote_updated_at||remoteMeta.updated_at>cursor.last_remote_updated_at)){
+    if(remoteMeta?.payload&&(!cursor.last_remote_updated_at||remoteMeta.updated_at!==cursor.last_remote_updated_at)){
      const payload=remoteMeta.payload as Partial<State>;
      try{
       if(Array.isArray(payload.items))payload.items.forEach(i=>itemSchema.parse(i));
@@ -440,8 +444,8 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
    stopped=false;
    // Do not force dirty on startup — pull first when already synced so web expenses appear.
    schedule(1500);
-   interval=setInterval(()=>{void cycle();},60000);
-   queueInterval=setInterval(()=>{void runPrintQueuePoll();},5000);
+   interval=setInterval(()=>{void cycle();},10000);
+   queueInterval=setInterval(()=>{void runPrintQueuePoll();},2000);
    expenseInterval=setInterval(()=>{void runExpensePoll();},3000);
    void runPrintQueuePoll();
    void runExpensePoll();
