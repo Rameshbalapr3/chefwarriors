@@ -20,10 +20,10 @@ describe('optional supabase sync',()=>{
   if(previous.key)process.env.POS_SUPABASE_SERVICE_KEY=previous.key;else delete process.env.POS_SUPABASE_SERVICE_KEY;
  });
 
- it('reads optional userData supabase.json without affecting missing installs',()=>{
+ it('reads optional userData supabase.json (including UTF-8 BOM) without affecting missing installs',()=>{
   const dir=mkdtempSync(join(tmpdir(),'cw-sync-cfg-'));
   try{
-   writeFileSync(join(dir,'supabase.json'),JSON.stringify({url:'https://example.supabase.co',serviceKey:'service-role-test-key',shopId:'shop-1'}));
+   writeFileSync(join(dir,'supabase.json'),'\uFEFF'+JSON.stringify({url:'https://example.supabase.co',serviceKey:'service-role-test-key',shopId:'shop-1'}));
    expect(readSupabaseSyncConfig(dir)).toEqual({url:'https://example.supabase.co',serviceKey:'service-role-test-key',shopId:'shop-1'});
   }finally{rmSync(dir,{recursive:true,force:true});}
  });

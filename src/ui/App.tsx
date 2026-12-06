@@ -112,7 +112,7 @@ export function App(){
  <section className="settings-page">
   <div className="settings-hero"><h1>Settings</h1><p>Shop · printer · backup · staff · audit</p></div>
   {admin?<>
-   <SettingsForm settings={state.settings} onSave={async s=>{await unwrap(api.saveSettings(s));await refresh();}} printers={()=>unwrap(api.printers())} test={kind=>unwrap(api.testPrinter(kind))}/>
+   <SettingsForm settings={state.settings} cloud={cloudWeb} onSave={async s=>{await unwrap(api.saveSettings(s));await refresh();}} printers={()=>unwrap(api.printers())} test={kind=>unwrap(api.testPrinter(kind))}/>
    <div className="settings-extra">
     <section className="settings-card">
      <h2>Backup</h2>

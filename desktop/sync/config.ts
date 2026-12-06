@@ -5,7 +5,7 @@ export type SupabaseSyncConfig={url:string;serviceKey:string;shopId:string};
 
 function parseEnvFile(path:string){
  if(!existsSync(path))return;
- for(const line of readFileSync(path,'utf8').split(/\r?\n/)){
+ for(const line of readFileSync(path,'utf8').replace(/^\uFEFF/,'').split(/\r?\n/)){
   const trimmed=line.trim();
   if(!trimmed||trimmed.startsWith('#'))continue;
   const eq=trimmed.indexOf('=');
@@ -25,7 +25,7 @@ export function readSupabaseSyncConfig(userData?:string):SupabaseSyncConfig|null
   const file=join(userData,'supabase.json');
   if(existsSync(file)){
    try{
-    const raw=JSON.parse(readFileSync(file,'utf8')) as {url?:string;serviceKey?:string;shopId?:string};
+    const raw=JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,'')) as {url?:string;serviceKey?:string;shopId?:string};
     if(raw.url&&raw.serviceKey)return {url:raw.url.replace(/\/$/,''),serviceKey:raw.serviceKey,shopId:raw.shopId?.trim()||'default'};
    }catch{/* ignore invalid optional config */}
   }

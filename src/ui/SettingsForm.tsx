@@ -3,12 +3,13 @@ import {Printer,RotateCcw,Save} from 'lucide-react';
 import type {Settings} from '../domain/model';
 import {ResponsiveSelect} from './ResponsiveSelect';
 
-export function SettingsForm({settings,onSave,printers,test}:{settings:Settings;onSave:(value:Settings)=>Promise<void>;printers:()=>Promise<string[]>;test:(kind:'counter'|'kitchen')=>Promise<string>}){
+export function SettingsForm({settings,cloud=false,onSave,printers,test}:{settings:Settings;cloud?:boolean;onSave:(value:Settings)=>Promise<void>;printers:()=>Promise<string[]>;test:(kind:'counter'|'kitchen')=>Promise<string>}){
  const [draft,setDraft]=useState(settings),[saved,setSaved]=useState(settings),[devices,setDevices]=useState<string[]>([]),[busy,setBusy]=useState(''),[error,setError]=useState(''),[message,setMessage]=useState('');
  const lock=useRef(false),initialPrinters=useRef(printers);
  const dirty=JSON.stringify(draft)!==JSON.stringify(saved);
  const printerNames=[...new Set([...devices,draft.counter].filter(Boolean))];
- useEffect(()=>{let active=true;void initialPrinters.current().then(list=>{if(active)setDevices(list);}).catch(e=>{if(active)setError(String(e));});return()=>{active=false;};},[]);
+ useEffect(()=>{if(!dirty&&JSON.stringify(settings)!==JSON.stringify(saved)){setDraft(settings);setSaved(settings);}},[settings,dirty,saved]);
+ useEffect(()=>{if(cloud)return;let active=true;void initialPrinters.current().then(list=>{if(active)setDevices(list);}).catch(e=>{if(active)setError(String(e));});return()=>{active=false;};},[cloud]);
  function change<K extends keyof Settings>(key:K,value:Settings[K]){setDraft(current=>({...current,[key]:value}));setMessage('');}
  async function run(name:string,action:()=>Promise<string>){if(lock.current)return;lock.current=true;setBusy(name);setError('');setMessage('');try{setMessage(await action());}catch(e){setError(e instanceof Error?e.message:'Operation failed');}finally{lock.current=false;setBusy('');}}
 
@@ -31,17 +32,21 @@ export function SettingsForm({settings,onSave,printers,test}:{settings:Settings;
    <section className="settings-card">
     <div className="settings-card-head">
      <h2>Bill printer</h2>
-     <button type="button" onClick={()=>void run('refresh',async()=>{setDevices(await printers());return 'Printer list refreshed.';})}><RotateCcw size={18}/>{busy==='refresh'?'…':'Refresh'}</button>
+     {!cloud&&<button type="button" onClick={()=>void run('refresh',async()=>{setDevices(await printers());return 'Printer list refreshed.';})}><RotateCcw size={18}/>{busy==='refresh'?'…':'Refresh'}</button>}
     </div>
-    <div className="settings-grid settings-printer-row">
+    {cloud?<div className="settings-grid">
+     <label className="settings-span">Synced Shop Desktop printer
+      <input value={draft.counter||'Not assigned on Shop Desktop yet'} readOnly aria-readonly="true"/>
+     </label>
+    </div>:<div className="settings-grid settings-printer-row">
      <label className="settings-span">Printer
       <ResponsiveSelect searchable value={draft.counter} placeholder="Not assigned" onChange={value=>change('counter',value)} options={[{value:'',label:'Not assigned'},...printerNames.map(name=>({value:name,label:name}))]}/>
      </label>
      <button type="button" className="settings-test" disabled={dirty||!saved.counter||!!busy} onClick={()=>void run('counter',()=>test('counter'))}>
       <Printer size={18}/>{busy==='counter'?'Sending…':'Test print'}
      </button>
-    </div>
-    <p className="settings-note">{dirty?'Save first, then test.':draft.counter?`Printing to ${draft.counter} · 2 copies per sale`:'Choose a printer, save, then test.'}</p>
+    </div>}
+    <p className="settings-note">{cloud?(draft.counter?`Bills printed from any phone or web browser print on ${draft.counter} while the Shop Desktop POS app is open.`:'Browsers cannot access USB printers directly. Open Chef Warriors POS Desktop on the Shop PC, assign TVS RP 3230 in Settings -> Bill printer, and Save.'):(dirty?'Save first, then test.':draft.counter?`Printing to ${draft.counter} · 2 copies per sale`:'Choose a printer, save, then test.')}</p>
    </section>
   </fieldset>
 
