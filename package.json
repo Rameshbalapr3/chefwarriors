@@ -1,6 +1,6 @@
 {
   "name": "chefwarriors-pos",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Offline restaurant billing and paired printer queue",
   "author": "Chef Warriors",
   "private": true,

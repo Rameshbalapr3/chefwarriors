@@ -1,5 +1,14 @@
 # Version history
 
+## 1.5.0 — 6 December 2026
+
+- Added `Online App` payment method across Billing, Orders filter, Bill Edit, and Sales Reports.
+- Added Cash Received & Change calculator inside Billing adjustments, GSTIN on bills, and optional KOT auto-printing.
+- Added Staff & Access directory (list, enable/disable, password reset, admin/cashier creation, self password change) and Admin Audit Trail viewer.
+- Improved TVS RP 3230 3-inch (`80 mm`) thermal receipt width (`70mm` safe print area) and faster print dispatch + `2s` remote print queue polling.
+- Improved laptop (`1280×720` / `1366×768`) window sizing and responsive layouts across Billing, Menu, Orders, Sales Reports, Expenses, and Settings.
+- Improved Cloud POS concurrency (optimistic revision locking, paginated order history, cloud audit logging, and Web retry re-queueing for failed print jobs).
+
 ## 1.4.0 — 28 November 2026
 
 - Faster Save & Print: cart clears immediately; print preview is optional via View / retry.
