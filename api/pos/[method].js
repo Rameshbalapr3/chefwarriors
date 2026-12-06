@@ -19682,6 +19682,21 @@ var productPhotoHttp = /^https:\/\/\S{8,2000}$/i;
 var itemSchema = external_exports.object({ id: external_exports.string().min(1), name: external_exports.string().trim().min(1).max(100), category: external_exports.string().trim().min(1).max(40), price: external_exports.number().int().min(0).max(1e7), available: external_exports.boolean(), image: external_exports.number().int().min(0).max(15), photo: external_exports.string().max(4e5).refine((value) => productPhotoPath.test(value) || productPhotoDataUrl.test(value) || productPhotoHttp.test(value), "Use a saved product photo, JPEG upload, or cloud photo URL").optional(), description: external_exports.string().max(800).optional(), options: external_exports.array(external_exports.object({ name: external_exports.string().min(1).max(60), values: external_exports.array(external_exports.string().min(1).max(60)).min(1).max(10) })).max(8).optional() });
 var settingsSchema = external_exports.object({ shop: external_exports.string().trim().min(1).max(80), address: external_exports.string().max(200), phone: external_exports.string().max(30), taxRate: external_exports.number().min(0).max(100), rounding: external_exports.enum(["paise", "rupee"]), width: external_exports.enum(["58", "80"]), counter: external_exports.string().max(200), kitchen: external_exports.string().max(200), sharedPrinter: external_exports.boolean() });
 var checkoutSchema = external_exports.object({ key: external_exports.string().min(8).max(100), lines: external_exports.array(external_exports.object({ id: external_exports.string(), lineId: external_exports.string().max(100).optional(), choices: external_exports.record(external_exports.string().max(60), external_exports.string().max(60)).optional(), qty: external_exports.number().int().min(1).max(999), notes: external_exports.string().max(300) })).min(1).max(100), discount: external_exports.number().int().min(0).max(1e8), type: external_exports.enum(["Dine-in", "Takeaway"]), token: external_exports.string().trim().min(1).max(40), payment: external_exports.enum(["Cash", "UPI", "Card"]), tendered: external_exports.number().int().min(0).max(1e8), simulation: external_exports.enum(["preview", "kitchen-failure", "both-fail", "unknown"]).optional() });
+var amendOrderSchema = external_exports.object({
+  id: external_exports.string().min(1),
+  reason: external_exports.string().trim().min(1).max(300),
+  payment: external_exports.enum(["Cash", "UPI", "Card"]).optional(),
+  tendered: external_exports.number().int().min(0).max(1e8).optional(),
+  lines: external_exports.array(external_exports.object({
+    keepIndex: external_exports.number().int().min(0).max(99).optional(),
+    id: external_exports.string().min(1).optional(),
+    qty: external_exports.number().int().min(1).max(999),
+    choices: external_exports.record(external_exports.string().max(60), external_exports.string().max(60)).optional(),
+    notes: external_exports.string().max(300).optional()
+  }).superRefine((row, ctx) => {
+    if (row.keepIndex === void 0 && !row.id) ctx.addIssue({ code: "custom", message: "Each line needs keepIndex or product id" });
+  })).min(1).max(100)
+});
 var expenseSchema = external_exports.object({ id: external_exports.string().min(1), date: external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD"), amount: external_exports.number().int().min(1).max(1e8), category: external_exports.string().trim().min(1).max(40), note: external_exports.string().trim().max(200).optional() });
 function calculate(lines, discount, taxRate, rounding) {
   if (!Number.isSafeInteger(discount) || discount < 0 || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) throw Error("Invalid discount or tax");
@@ -19709,6 +19724,32 @@ function nextDailyToken(orders, at = (/* @__PURE__ */ new Date()).toISOString())
 }
 function dailyTokenTaken(orders, day, token) {
   return orders.some((order) => localDate(order.created) === day && order.dailyToken === token);
+}
+function highestBillNumber(orders, sequence = 1e3) {
+  let max = Number.isInteger(sequence) ? sequence : 1e3;
+  for (const order of orders) {
+    const match = /^CW-(\d+)$/i.exec(String(order.reference || ""));
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  return max;
+}
+function billDayKey(day) {
+  return day.replace(/-/g, "");
+}
+function padBillSequence(n) {
+  return String(Math.max(0, Math.floor(n))).padStart(4, "0");
+}
+function nextBillReference(state, at = (/* @__PURE__ */ new Date()).toISOString()) {
+  const key = billDayKey(localDate(at));
+  const re = new RegExp(`^CW-${key}-(\\d+)$`, "i");
+  let max = 0;
+  for (const order of state.orders) {
+    const match = re.exec(String(order.reference || ""));
+    if (match) max = Math.max(max, Number(match[1]));
+  }
+  const next = max + 1;
+  state.sequence = next;
+  return `CW-${key}-${padBillSequence(next)}`;
 }
 function normalizeExpenses(value) {
   if (!Array.isArray(value)) return [];
@@ -19744,7 +19785,7 @@ function checkout(s, session, raw, demo) {
   if (input2.payment === "Cash" && input2.tendered < totals.total) throw Error("Cash received must cover the total");
   const created = (/* @__PURE__ */ new Date()).toISOString(), dailyToken = nextDailyToken(s.orders, created);
   if (dailyTokenTaken(s.orders, localDate(created), dailyToken)) throw Error("Daily token already used");
-  const order = { id: crypto.randomUUID(), reference: `CW-${++s.sequence}`, key: input2.key, created, state: "paid", type: input2.type, token: input2.token, dailyToken, payment: input2.payment, tendered: input2.payment === "Cash" ? input2.tendered : totals.total, change: input2.payment === "Cash" ? input2.tendered - totals.total : 0, lines, totals, settings: structuredClone(s.settings) };
+  const order = { id: crypto.randomUUID(), reference: nextBillReference(s, created), key: input2.key, created, state: "paid", type: input2.type, token: input2.token, dailyToken, payment: input2.payment, tendered: input2.payment === "Cash" ? input2.tendered : totals.total, change: input2.payment === "Cash" ? input2.tendered - totals.total : 0, lines, totals, settings: structuredClone(s.settings), ...session.role === "admin" ? { adminSale: true } : {} };
   s.orders.unshift(order);
   const enqueue = (kind, index = 0) => {
     let state = demo ? "preview" : "queued";
@@ -19782,6 +19823,73 @@ function cancel(s, session, id, reason) {
   order.state = "cancelled";
   order.reason = reason;
   audit(s, session, "cancel", id, reason);
+}
+function snapMenuLine(s, line) {
+  const item = s.items.find((p) => p.id === line.id);
+  if (!item?.available) throw Error("An item is no longer available");
+  const options = item.options || [], choices = line.choices || {};
+  if (Object.keys(choices).length !== options.length || options.some((o) => !o.values.includes(choices[o.name]))) throw Error(`Choose all options for ${item.name}`);
+  const selection = options.map((o) => `${o.name}: ${choices[o.name]}`).join("; ");
+  const snap = structuredClone(item);
+  delete snap.photo;
+  return { ...snap, qty: line.qty, notes: [selection, line.notes].filter(Boolean).join(" \xB7 ") };
+}
+function lineFingerprint(line) {
+  return `${line.id}|${line.qty}|${line.price}|${line.notes || ""}`;
+}
+function amendOrder(s, session, raw, demo) {
+  requireAdmin(session);
+  const input2 = amendOrderSchema.parse(raw);
+  const order = s.orders.find((o) => o.id === input2.id);
+  if (!order || order.state !== "paid") throw Error("Only a paid bill can be edited");
+  const nextLines = [];
+  for (const row of input2.lines) {
+    if (row.keepIndex !== void 0) {
+      const current = order.lines[row.keepIndex];
+      if (!current) throw Error("Invalid bill line");
+      nextLines.push(row.qty === current.qty ? current : { ...current, qty: row.qty });
+      continue;
+    }
+    nextLines.push(snapMenuLine(s, { id: row.id, qty: row.qty, choices: row.choices, notes: row.notes }));
+  }
+  const variants = nextLines.map((l) => l.id + JSON.stringify(l.notes || ""));
+  if (new Set(variants).size !== nextLines.length) throw Error("Duplicate cart lines");
+  const payment = input2.payment || order.payment;
+  const beforeSig = order.lines.map(lineFingerprint).join(";") + `|${order.payment}`;
+  const afterSig = nextLines.map(lineFingerprint).join(";") + `|${payment}`;
+  if (beforeSig === afterSig) throw Error("Change an item, quantity, or payment before saving");
+  const discount = Math.min(order.totals.discount, nextLines.reduce((sum, line) => sum + line.price * line.qty, 0));
+  const totals = calculate(nextLines, discount, order.settings.taxRate, order.settings.rounding);
+  let tendered = order.tendered;
+  if (payment === "Cash") {
+    tendered = input2.tendered ?? Math.max(order.tendered, totals.total);
+    if (tendered < totals.total) throw Error("Cash received must cover the new total");
+  } else tendered = totals.total;
+  order.lines = nextLines;
+  order.totals = totals;
+  order.payment = payment;
+  order.tendered = tendered;
+  order.change = payment === "Cash" ? tendered - totals.total : 0;
+  order.amendedAt = (/* @__PURE__ */ new Date()).toISOString();
+  order.amendReason = input2.reason.trim();
+  for (let i = 0; i < 2; i++) {
+    const state = demo ? "preview" : "queued";
+    s.jobs.push({ id: crypto.randomUUID(), orderId: order.id, kind: "counter", state, printer: s.settings.counter, copy: true, reason: order.amendReason, attempts: [] });
+  }
+  audit(s, session, "amend", order.id, order.amendReason);
+  return order;
+}
+function preparePrint(s, session, id, reason = "") {
+  const job = s.jobs.find((j) => j.id === id);
+  if (!job) throw Error("Print job not found");
+  if (job.state === "submitting") throw Error("Print submission is in progress");
+  if (job.state === "queued" || job.state === "failed") return job;
+  requireAdmin(session);
+  if (!reason.trim() || reason.length > 300) throw Error("Confirm printer review and provide a reprint reason");
+  const copy = { ...structuredClone(job), id: crypto.randomUUID(), state: "queued", copy: true, reason, attempts: [] };
+  s.jobs.push(copy);
+  audit(s, session, "reprint", copy.id, reason);
+  return copy;
 }
 
 // src/domain/catalog.ts
@@ -19990,6 +20098,7 @@ async function loadState(env) {
     jobs: parsedJobs,
     audit: []
   };
+  state.sequence = highestBillNumber(state.orders, state.sequence);
   return state;
 }
 async function saveMeta(env, state, revision) {
@@ -20060,7 +20169,7 @@ async function invokeCloudPos(method, args, session) {
       const state = await loadState(env);
       const existing = state.orders.find((o) => o.key === input2.key);
       if (existing) return { result: existing, session };
-      const order = checkout(state, actor, input2, true);
+      const order = checkout(state, actor, input2, false);
       const metaRows = await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
       const revision = Number(metaRows[0]?.revision || 1) + 1;
       await saveMeta(env, state, revision);
@@ -20079,6 +20188,17 @@ async function invokeCloudPos(method, args, session) {
       await saveMeta(env, state, Number(metaRows[0]?.revision || 1) + 1);
       await upsertOrder(env, order);
       return { result: void 0, session };
+    }
+    case "amendOrder": {
+      const actor = authed();
+      const input2 = amendOrderSchema.parse(args[0]);
+      const state = await loadState(env);
+      const order = amendOrder(state, actor, input2, false);
+      const metaRows = await sb(env, `pos_meta?id=eq.${encodeURIComponent(env.shopId)}&select=revision`);
+      await saveMeta(env, state, Number(metaRows[0]?.revision || 1) + 1);
+      await upsertOrder(env, order);
+      await upsertJobs(env, state.jobs.filter((j) => j.orderId === order.id && j.state === "queued").slice(-2));
+      return { result: order, session };
     }
     case "saveItem": {
       const actor = authed();
@@ -20138,10 +20258,19 @@ async function invokeCloudPos(method, args, session) {
       await upsertUser(env, { username, salt, hash: hashPassword(password, salt), role: "cashier", active: true });
       return { result: void 0, session };
     }
+    case "print": {
+      const actor = authed();
+      const id = external_exports.string().parse(args[0]);
+      const reason = external_exports.string().max(300).optional().parse(args[1]) || "";
+      const state = await loadState(env);
+      const job = preparePrint(state, actor, id, reason);
+      await upsertJobs(env, state.jobs.filter((j) => j.id === job.id));
+      return { result: job, session };
+    }
     case "printers":
-    case "print":
     case "testPrinter":
-      throw Error("Printers are available only on the desktop POS.");
+    case "printExpenseBill":
+      throw Error("Printers are available only on the desktop POS. Keep the shop desktop open for remote bill printing.");
     case "backup":
     case "restore":
       throw Error("Use Backup & recovery in the desktop POS for database export or restore.");

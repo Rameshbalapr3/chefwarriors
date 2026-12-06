@@ -68,13 +68,15 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": false,
+      "script": "build/installer.nsi"
     },
     "publish": [
       {
         "provider": "github",
         "owner": "Rameshbalapr3",
-        "repo": "chefwarriors"
+        "repo": "chefwarriors",
+        "releaseType": "release"
       }
     ]
   }
