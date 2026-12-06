@@ -21,8 +21,8 @@ function billTableCss(widthMm:string){
 }
 function documentHtml(widthMm:string,css:string,inner:string,mode:'receipt'|'thermal'='receipt'){
  const pad=thermalPad(widthMm);
- // Most 3-inch (80mm) thermal printers like TVS RP 3230 have a 72mm print head; constrain body to 70mm so TOTAL never clips.
- const bodyWidth=widthMm==='80'?'70':widthMm;
+ // Most 3-inch (80mm) thermal printers like TVS RP 3230 have a 72mm print head; 75mm body minus L/R padding sits balanced without clipping TOTAL.
+ const bodyWidth=widthMm==='80'?'75':widthMm;
  const page=mode==='thermal'
   ?`@page{size:${widthMm}mm auto;margin:0}html,body{width:${bodyWidth}mm!important;max-width:${bodyWidth}mm!important;min-width:0;margin:0!important;padding:0;overflow-x:hidden}body{box-sizing:border-box;padding:2mm ${pad.right} 2mm ${pad.left}}`
   :`@page{size:${widthMm}mm auto;margin:3mm}`;

@@ -20386,9 +20386,14 @@ async function invokeCloudPos(method, args, session) {
     }
     case "saveSettings": {
       const actor = authed();
-      const nextSettings = settingsSchema.parse(args[0]);
+      const incoming = settingsSchema.parse(args[0]);
       await withMetaRetry(env, async (state, revision) => {
         const beforeAudit = state.audit.length;
+        const nextSettings = {
+          ...incoming,
+          counter: incoming.counter || state.settings.counter,
+          kitchen: incoming.kitchen || state.settings.kitchen
+        };
         saveSettings(state, actor, nextSettings);
         await saveMetaChecked(env, state, revision);
         await persistCloudAudit(env, state.audit.slice(beforeAudit));

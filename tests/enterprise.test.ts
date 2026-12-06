@@ -84,7 +84,7 @@ describe('enterprise POS capabilities',()=>{
   expect(s.items.some(i=>i.id===item.id)).toBe(false);
  });
 
- it('supports optional KOT job creation, GSTIN, and 70mm safe 80mm thermal width on receipts',()=>{
+ it('supports optional KOT job creation, GSTIN, and 75mm safe 80mm thermal width on receipts',()=>{
   const s=initialState();
   s.settings.gstin='33AABCU9603R1ZM';
   s.settings.enableKOT=true;
@@ -92,7 +92,7 @@ describe('enterprise POS capabilities',()=>{
   expect(s.jobs.map(j=>j.kind)).toEqual(['counter','counter','kitchen']);
   const billHtml=receiptHtml(order,'counter');
   expect(billHtml).toContain('GSTIN: 33AABCU9603R1ZM');
-  expect(billHtml).toContain('width:70mm!important;max-width:70mm!important');
+  expect(billHtml).toContain('width:75mm!important;max-width:75mm!important');
  });
 
  it('supports Online App payment method across checkout, amend, and sales report',()=>{

@@ -275,7 +275,15 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
       if(payload.settings)settingsSchema.parse(payload.settings);
       if(Array.isArray(payload.items))s.items=payload.items as State['items'];
       if(Array.isArray(payload.categories))s.categories=payload.categories as string[];
-      if(payload.settings)s.settings=payload.settings as State['settings'];
+      if(payload.settings){
+       const remoteSettings=settingsSchema.parse(payload.settings);
+       // Desktop owns local Windows spooler printer assignments; keep them when remote meta is empty or stale.
+       s.settings={
+        ...remoteSettings,
+        counter:s.settings.counter||remoteSettings.counter,
+        kitchen:s.settings.kitchen||remoteSettings.kitchen
+       };
+      }
       if(typeof payload.catalogVersion==='string')s.catalogVersion=payload.catalogVersion;
       if(Number.isInteger(payload.sequence))s.sequence=Math.max(s.sequence,Number(payload.sequence));
      }catch{/* ignore invalid remote meta */}

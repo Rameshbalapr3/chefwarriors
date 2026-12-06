@@ -339,4 +339,41 @@ describe('optional supabase sync',()=>{
    rmSync(dir,{recursive:true,force:true});
   }
  });
+
+ it('preserves local desktop counter and kitchen printer names when remote meta has empty printers',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-sync-printer-keep-'));
+  let store:Store|undefined;
+  let sync:ReturnType<typeof createCloudSync>|undefined;
+  let remoteMeta:any=null;
+  const client=mockClient({
+   async getMeta(){return remoteMeta?[remoteMeta]:[];},
+   async upsertMeta(payload:unknown,revision:number){remoteMeta={id:'default',payload,revision,updated_at:'2026-12-06T12:00:00.000Z'};}
+  });
+  try{
+   store=new Store(join(dir,'db.sqlite'));
+   store.addUser('manager','a-unique-long-password','admin');
+   store.transaction(s=>{s.settings.counter='TVS RP 3230';s.settings.kitchen='Kitchen Printer';});
+   sync=createCloudSync(store,{url:'https://example.supabase.co',serviceKey:'key',shopId:'default'},client);
+   store.onCommitted=()=>sync!.notifyLocalChange();
+   await sync.flushNow(); // push initial local settings
+
+   // Simulate Cloud Web saving settings without USB printer access (empty counter/kitchen)
+   const current=store.read();
+   remoteMeta={
+    id:'default',
+    revision:2,
+    updated_at:'2026-12-06T12:05:00.000Z',
+    payload:{version:current.version,catalogVersion:current.catalogVersion,items:current.items,categories:current.categories,settings:{...current.settings,shop:'Chef Warriors Updated',counter:'',kitchen:''},sequence:current.sequence}
+   };
+   await sync.flushNow(); // pull remoteMeta
+   const after=store.read();
+   expect(after.settings.shop).toBe('Chef Warriors Updated');
+   expect(after.settings.counter).toBe('TVS RP 3230');
+   expect(after.settings.kitchen).toBe('Kitchen Printer');
+  }finally{
+   sync?.stop();
+   store?.close();
+   rmSync(dir,{recursive:true,force:true});
+  }
+ });
 });

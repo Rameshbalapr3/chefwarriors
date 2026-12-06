@@ -236,6 +236,11 @@ describe('full-loop Desktop SQLite <-> Cloud Web two-way sync and web printing',
    await sync.pollPrintQueue();
    expect(store.read().jobs.find(j=>j.id===webJobs[1].id)?.state).toBe('queued');
    expect(queuedForPrinter).toContain(webJobs[1].id);
+
+   // 4. Saving settings from Cloud Web with empty printer fields must preserve Desktop's TVS RP 3230 assignment
+   await invokeCloudPos('saveSettings',[{...webState2.settings,shop:'The Chef Warriors',counter:'',kitchen:''}],actor);
+   await sync.flushNow();
+   expect(store.read().settings.counter).toBe('TVS RP 3230');
   }finally{
    sync?.stop();
    store?.close();
