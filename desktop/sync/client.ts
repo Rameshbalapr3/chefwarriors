@@ -1,3 +1,4 @@
+import type {ExpensePrintInput} from '../../src/domain/model';
 import type {SupabaseSyncConfig} from './config';
 
 export type RemoteMeta={id:string;payload:unknown;updated_at:string;revision:number};
@@ -9,6 +10,9 @@ export type RemoteExpense={id:string;shop_id:string;payload:unknown;updated_at:s
 export type TestPrintRequest={id:string;kind:'counter'|'kitchen';printer:string;requestedAt:string;requestedBy:string};
 export type TestPrintResult={id:string;ok:boolean;detail:string;completedAt:string};
 export type TestPrintMeta={request?:TestPrintRequest;result?:TestPrintResult};
+export type ExpensePrintRequest={id:string;input:ExpensePrintInput;requestedAt:string;requestedBy:string};
+export type ExpensePrintResult={id:string;ok:boolean;detail:string;completedAt:string};
+export type ExpensePrintMeta={request?:ExpensePrintRequest;result?:ExpensePrintResult};
 
 type FetchLike=typeof fetch;
 
@@ -43,6 +47,12 @@ export class SupabaseRestClient{
  }
  upsertTestPrint(payload:TestPrintMeta){
   return this.request('pos_meta?on_conflict=id',{method:'POST',headers:this.headers({Prefer:'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify({id:`${this.config.shopId}:test-print`,payload,revision:1,updated_at:new Date().toISOString()})});
+ }
+ getExpensePrint(){
+  return this.request<RemoteMeta[]>(`pos_meta?id=eq.${encodeURIComponent(`${this.config.shopId}:expense-print`)}&select=id,payload,updated_at,revision`);
+ }
+ upsertExpensePrint(payload:ExpensePrintMeta){
+  return this.request('pos_meta?on_conflict=id',{method:'POST',headers:this.headers({Prefer:'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify({id:`${this.config.shopId}:expense-print`,payload,revision:1,updated_at:new Date().toISOString()})});
  }
  upsertOrders(rows:RemoteOrder[]){
   if(!rows.length)return Promise.resolve();

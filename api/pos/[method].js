@@ -19729,14 +19729,24 @@ var productPhotoPath = /^product-photos\/[a-zA-Z0-9_.-]+\.jpg$/;
 var productPhotoDataUrl = /^data:image\/jpeg;base64,[A-Za-z0-9+/=\s]+$/;
 var productPhotoHttp = /^https:\/\/\S{8,2000}$/i;
 var itemSchema = external_exports.object({ id: external_exports.string().min(1), name: external_exports.string().trim().min(1).max(100), category: external_exports.string().trim().min(1).max(40), price: external_exports.number().int().min(0).max(1e7), available: external_exports.boolean(), image: external_exports.number().int().min(0).max(15), photo: external_exports.string().max(4e5).refine((value) => productPhotoPath.test(value) || productPhotoDataUrl.test(value) || productPhotoHttp.test(value), "Use a saved product photo, JPEG upload, or cloud photo URL").optional(), description: external_exports.string().max(800).optional(), options: external_exports.array(external_exports.object({ name: external_exports.string().min(1).max(60), values: external_exports.array(external_exports.string().min(1).max(60)).min(1).max(10) })).max(8).optional() });
-var settingsSchema = external_exports.object({ shop: external_exports.string().trim().min(1).max(80), address: external_exports.string().max(200), phone: external_exports.string().max(30), taxRate: external_exports.number().min(0).max(100), rounding: external_exports.enum(["paise", "rupee"]), width: external_exports.enum(["58", "80"]), counter: external_exports.string().max(200), kitchen: external_exports.string().max(200), sharedPrinter: external_exports.boolean(), gstin: external_exports.string().trim().max(30).optional(), enableKOT: external_exports.boolean().optional() });
-var checkoutSchema = external_exports.object({ key: external_exports.string().min(8).max(100), lines: external_exports.array(external_exports.object({ id: external_exports.string(), lineId: external_exports.string().max(100).optional(), choices: external_exports.record(external_exports.string().max(60), external_exports.string().max(60)).optional(), qty: external_exports.number().int().min(1).max(999), notes: external_exports.string().max(300) })).min(1).max(100), discount: external_exports.number().int().min(0).max(1e8), type: external_exports.enum(["Dine-in", "Takeaway"]), token: external_exports.string().trim().min(1).max(40), payment: external_exports.enum(["Cash", "UPI", "Card", "Online App"]), tendered: external_exports.number().int().min(0).max(1e8), simulation: external_exports.enum(["preview", "kitchen-failure", "both-fail", "unknown"]).optional() });
+var taxModeSchema = external_exports.enum(["none", "exclusive", "inclusive"]);
+var settingsSchema = external_exports.object({ shop: external_exports.string().trim().min(1).max(80), address: external_exports.string().max(200), phone: external_exports.string().max(30), taxRate: external_exports.number().min(0).max(100), taxMode: taxModeSchema.optional(), rounding: external_exports.enum(["paise", "rupee"]), width: external_exports.enum(["58", "80"]), counter: external_exports.string().max(200), kitchen: external_exports.string().max(200), sharedPrinter: external_exports.boolean(), gstin: external_exports.string().trim().max(30).optional(), enableKOT: external_exports.boolean().optional() });
+function resolveTaxMode(settings) {
+  if (settings.taxMode === "none") return "none";
+  if (settings.taxRate <= 0) return "none";
+  return settings.taxMode || "exclusive";
+}
+var PAYMENT_METHODS = ["Cash", "UPI", "Card", "Online App"];
+var paymentMethodSchema = external_exports.enum(PAYMENT_METHODS);
+var paymentSplitSchema = external_exports.object({ method: paymentMethodSchema, amount: external_exports.number().int().min(1).max(1e8) });
+var checkoutSchema = external_exports.object({ key: external_exports.string().min(8).max(100), lines: external_exports.array(external_exports.object({ id: external_exports.string(), lineId: external_exports.string().max(100).optional(), choices: external_exports.record(external_exports.string().max(60), external_exports.string().max(60)).optional(), qty: external_exports.number().int().min(1).max(999), notes: external_exports.string().max(300) })).min(1).max(100), discount: external_exports.number().int().min(0).max(1e8), type: external_exports.enum(["Dine-in", "Takeaway"]), token: external_exports.string().trim().min(1).max(40), payment: external_exports.enum(["Cash", "UPI", "Card", "Online App", "Split"]), payments: external_exports.array(paymentSplitSchema).min(2).max(4).optional(), tendered: external_exports.number().int().min(0).max(1e8), simulation: external_exports.enum(["preview", "kitchen-failure", "both-fail", "unknown"]).optional() });
 var amendOrderSchema = external_exports.object({
   id: external_exports.string().min(1),
   reason: external_exports.string().trim().min(1).max(300),
   type: external_exports.enum(["Dine-in", "Takeaway"]).optional(),
   token: external_exports.string().trim().min(1).max(40).optional(),
-  payment: external_exports.enum(["Cash", "UPI", "Card", "Online App"]).optional(),
+  payment: external_exports.enum(["Cash", "UPI", "Card", "Online App", "Split"]).optional(),
+  payments: external_exports.array(paymentSplitSchema).min(2).max(4).optional(),
   tendered: external_exports.number().int().min(0).max(1e8).optional(),
   lines: external_exports.array(external_exports.object({
     keepIndex: external_exports.number().int().min(0).max(99).optional(),
@@ -19749,14 +19759,31 @@ var amendOrderSchema = external_exports.object({
   })).min(1).max(100)
 });
 var expenseSchema = external_exports.object({ id: external_exports.string().min(1), date: external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD"), amount: external_exports.number().int().min(1).max(1e8), category: external_exports.string().trim().min(1).max(40), note: external_exports.string().trim().max(200).optional() });
+var expensePrintInputSchema = external_exports.object({
+  periodLabel: external_exports.string().trim().min(1).max(80),
+  expenses: external_exports.array(external_exports.object({ category: external_exports.string().max(40), note: external_exports.string().max(200).optional(), amount: external_exports.number().int().min(0).max(1e8), date: external_exports.string().max(40) })).max(500),
+  sales: external_exports.number().int().min(0).max(1e8),
+  expenseTotal: external_exports.number().int().min(0).max(1e8),
+  net: external_exports.number().int().min(-1e8).max(1e8),
+  printedAt: external_exports.string().max(40).optional()
+});
 var desktopStatusSchema = external_exports.object({ hostname: external_exports.string().max(120), printers: external_exports.array(external_exports.string().max(200)).max(50), lastSeen: external_exports.string().max(60), appVersion: external_exports.string().max(40).optional() });
-function calculate(lines, discount, taxRate, rounding) {
+var money = (paise) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: paise % 100 ? 2 : 0 }).format(paise / 100);
+function calculate(lines, discount, taxRate, rounding, taxMode = "exclusive") {
   if (!Number.isSafeInteger(discount) || discount < 0 || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) throw Error("Invalid discount or tax");
   for (const l of lines) if (!Number.isSafeInteger(l.price) || l.price < 0 || !Number.isInteger(l.qty) || l.qty < 1 || l.qty > 999) throw Error("Invalid price or quantity");
-  const subtotal = lines.reduce((s, l) => s + l.price * l.qty, 0);
-  if (!Number.isSafeInteger(subtotal) || discount > subtotal) throw Error("Discount exceeds subtotal");
-  const tax = Math.round((subtotal - discount) * taxRate / 100), raw = subtotal - discount + tax, total = rounding === "rupee" ? Math.round(raw / 100) * 100 : raw;
-  return { subtotal, discount, tax, rounding: total - raw, total };
+  const gross = lines.reduce((s, l) => s + l.price * l.qty, 0);
+  if (!Number.isSafeInteger(gross) || discount > gross) throw Error("Discount exceeds subtotal");
+  const effectiveRate = taxMode === "none" ? 0 : taxRate;
+  if (taxMode === "inclusive" && effectiveRate > 0) {
+    const netGross = gross - discount;
+    const tax2 = Math.round(netGross * effectiveRate / 100);
+    const subtotal = gross - tax2;
+    const total2 = rounding === "rupee" ? Math.round(netGross / 100) * 100 : netGross;
+    return { subtotal, discount, tax: tax2, rounding: total2 - netGross, total: total2 };
+  }
+  const tax = Math.round((gross - discount) * effectiveRate / 100), raw = gross - discount + tax, total = rounding === "rupee" ? Math.round(raw / 100) * 100 : raw;
+  return { subtotal: gross, discount, tax, rounding: total - raw, total };
 }
 function localDate(value) {
   const d = new Date(value);
@@ -19819,6 +19846,26 @@ function requireAdmin(session) {
 function audit(s, actor, action, record2, reason = "") {
   s.audit.push({ at: (/* @__PURE__ */ new Date()).toISOString(), actor: actor.username, action, record: record2, reason });
 }
+function resolveOrderPayment(payment, rawSplits, total, cashTendered, fallbackCashTendered) {
+  if (payment === "Split") {
+    if (!rawSplits || rawSplits.length < 2) throw Error("Add at least two payment methods for a split bill");
+    if (new Set(rawSplits.map((p) => p.method)).size !== rawSplits.length) throw Error("Choose each payment method only once in a split");
+    const splitSum = rawSplits.reduce((sum, p) => sum + p.amount, 0);
+    if (splitSum !== total) throw Error(`Split payments must equal ${money(total)}`);
+    const payments = rawSplits.map((p) => ({ method: p.method, amount: p.amount }));
+    const cashPart = payments.find((p) => p.method === "Cash");
+    if (!cashPart) return { payment: "Split", payments, tendered: total, change: 0 };
+    const tendered = cashTendered ?? cashPart.amount;
+    if (tendered < cashPart.amount) throw Error("Cash received must cover the Cash split amount");
+    return { payment: "Split", payments, tendered, change: tendered - cashPart.amount };
+  }
+  if (payment === "Cash") {
+    const tendered = cashTendered ?? Math.max(fallbackCashTendered ?? total, total);
+    if (tendered < total) throw Error("Cash received must cover the total");
+    return { payment: "Cash", tendered, change: tendered - total };
+  }
+  return { payment, tendered: total, change: 0 };
+}
 function checkout(s, session, raw, demo) {
   const input2 = checkoutSchema.parse(raw), existing = s.orders.find((o) => o.key === input2.key);
   if (existing) return existing;
@@ -19834,11 +19881,11 @@ function checkout(s, session, raw, demo) {
     delete snap.photo;
     return { ...snap, qty: l.qty, notes: [selection, l.notes].filter(Boolean).join(" \xB7 ") };
   });
-  const totals = calculate(lines, input2.discount, s.settings.taxRate, s.settings.rounding);
-  if (input2.payment === "Cash" && input2.tendered < totals.total) throw Error("Cash received must cover the total");
+  const totals = calculate(lines, input2.discount, s.settings.taxRate, s.settings.rounding, resolveTaxMode(s.settings));
+  const settled = resolveOrderPayment(input2.payment, input2.payments, totals.total, input2.tendered);
   const created = (/* @__PURE__ */ new Date()).toISOString(), dailyToken = nextDailyToken(s.orders, created);
   if (dailyTokenTaken(s.orders, localDate(created), dailyToken)) throw Error("Daily token already used");
-  const order = { id: crypto.randomUUID(), reference: nextBillReference(s, created), key: input2.key, created, state: "paid", type: input2.type, token: input2.token, dailyToken, payment: input2.payment, tendered: input2.payment === "Cash" ? input2.tendered : totals.total, change: input2.payment === "Cash" ? input2.tendered - totals.total : 0, lines, totals, settings: structuredClone(s.settings), ...session.role === "admin" ? { adminSale: true } : {} };
+  const order = { id: crypto.randomUUID(), reference: nextBillReference(s, created), key: input2.key, created, state: "paid", type: input2.type, token: input2.token, dailyToken, payment: settled.payment, ...settled.payments ? { payments: settled.payments } : {}, tendered: settled.tendered, change: settled.change, lines, totals, settings: structuredClone(s.settings), ...session.role === "admin" ? { adminSale: true } : {} };
   s.orders.unshift(order);
   const enqueue = (kind, index = 0) => {
     let state = demo ? "preview" : "queued";
@@ -19885,7 +19932,6 @@ function saveSettings(s, session, input2) {
   audit(s, session, "settings", "shop");
 }
 function cancel(s, session, id, reason) {
-  requireAdmin(session);
   if (!reason.trim() || reason.length > 300) throw Error("Enter a cancellation reason (1\u2013300 characters)");
   const order = s.orders.find((o) => o.id === id);
   if (!order || order.state !== "paid") throw Error("Order cannot be cancelled");
@@ -19907,7 +19953,6 @@ function lineFingerprint(line) {
   return `${line.id}|${line.qty}|${line.price}|${line.notes || ""}`;
 }
 function amendOrder(s, session, raw, demo) {
-  requireAdmin(session);
   const input2 = amendOrderSchema.parse(raw);
   const order = s.orders.find((o) => o.id === input2.id);
   if (!order || order.state !== "paid") throw Error("Only a paid bill can be edited");
@@ -19925,25 +19970,24 @@ function amendOrder(s, session, raw, demo) {
   const variants = nextLines.map((l) => l.id + JSON.stringify(l.notes || ""));
   if (new Set(variants).size !== nextLines.length) throw Error("Duplicate cart lines");
   const payment = input2.payment || order.payment;
+  const rawSplits = payment === "Split" ? input2.payments ?? order.payments : void 0;
   const orderType = input2.type || order.type;
   const orderToken = input2.token !== void 0 ? input2.token : orderType === "Takeaway" && order.type !== "Takeaway" ? String(order.dailyToken || nextDailyToken(s.orders, order.created)) : order.token;
-  const beforeSig = order.lines.map(lineFingerprint).join(";") + `|${order.payment}|${order.type}|${order.token}`;
-  const afterSig = nextLines.map(lineFingerprint).join(";") + `|${payment}|${orderType}|${orderToken}`;
-  if (beforeSig === afterSig) throw Error("Change an item, quantity, or payment before saving");
   const discount = Math.min(order.totals.discount, nextLines.reduce((sum, line) => sum + line.price * line.qty, 0));
-  const totals = calculate(nextLines, discount, order.settings.taxRate, order.settings.rounding);
-  let tendered = order.tendered;
-  if (payment === "Cash") {
-    tendered = input2.tendered ?? Math.max(order.tendered, totals.total);
-    if (tendered < totals.total) throw Error("Cash received must cover the total");
-  } else tendered = totals.total;
+  const totals = calculate(nextLines, discount, order.settings.taxRate, order.settings.rounding, resolveTaxMode(order.settings));
+  const settled = resolveOrderPayment(payment, rawSplits, totals.total, input2.tendered, order.tendered);
+  const beforeSig = order.lines.map(lineFingerprint).join(";") + `|${order.payment}|${JSON.stringify(order.payments || [])}|${order.type}|${order.token}`;
+  const afterSig = nextLines.map(lineFingerprint).join(";") + `|${settled.payment}|${JSON.stringify(settled.payments || [])}|${orderType}|${orderToken}`;
+  if (beforeSig === afterSig) throw Error("Change an item, quantity, or payment before saving");
   order.lines = nextLines;
   order.totals = totals;
   order.type = orderType;
   order.token = orderToken;
-  order.payment = payment;
-  order.tendered = tendered;
-  order.change = payment === "Cash" ? tendered - totals.total : 0;
+  order.payment = settled.payment;
+  if (settled.payments) order.payments = settled.payments;
+  else delete order.payments;
+  order.tendered = settled.tendered;
+  order.change = settled.change;
   order.amendedAt = (/* @__PURE__ */ new Date()).toISOString();
   order.amendReason = input2.reason.trim();
   for (let i = 0; i < 2; i++) {
@@ -20523,8 +20567,30 @@ async function invokeCloudPos(method, args, session) {
       }
       return { result: `Test print queued for ${desktop.hostname} (${printer}). Check paper output.`, session };
     }
-    case "printExpenseBill":
-      throw Error("Use the shop desktop POS to print expense reports.");
+    case "printExpenseBill": {
+      const actor = admin();
+      const input2 = expensePrintInputSchema.parse(args[0]);
+      const desktopRows = await sbOptional(env, `pos_meta?id=eq.${encodeURIComponent(`${env.shopId}:desktop`)}&select=id,payload,revision,updated_at`, []);
+      const desktopParsed = desktopStatusSchema.safeParse(desktopRows[0]?.payload);
+      const desktop = desktopParsed.success ? desktopParsed.data : void 0;
+      const seenAt = desktop?.lastSeen ? Date.parse(desktop.lastSeen) : NaN;
+      if (!desktop || !Number.isFinite(seenAt) || Date.now() - seenAt > 6e4) {
+        throw Error("Shop desktop POS is offline. Open Chef Warriors POS on the shop PC and try again.");
+      }
+      const requestId = crypto.randomUUID();
+      const reqPayload = { request: { id: requestId, input: input2, requestedAt: (/* @__PURE__ */ new Date()).toISOString(), requestedBy: actor.username } };
+      await sb(env, "pos_meta?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ id: `${env.shopId}:expense-print`, payload: reqPayload, revision: 1, updated_at: (/* @__PURE__ */ new Date()).toISOString() }) });
+      for (let i = 0; i < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        const check2 = await sbOptional(env, `pos_meta?id=eq.${encodeURIComponent(`${env.shopId}:expense-print`)}&select=id,payload,revision,updated_at`, []);
+        const res = check2[0]?.payload?.result;
+        if (res?.id === requestId) {
+          if (!res.ok) throw Error(res.detail || "Shop desktop printer failed.");
+          return { result: res.detail || `Printed on ${desktop.hostname}`, session };
+        }
+      }
+      return { result: `Expense bill queued for ${desktop.hostname}. Check paper output.`, session };
+    }
     case "backup":
     case "restore":
       throw Error("Use Backup & recovery in the desktop POS for database export or restore.");

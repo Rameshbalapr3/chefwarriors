@@ -178,10 +178,17 @@ describe('full-loop Desktop SQLite <-> Cloud Web two-way sync and web printing',
 
    const cfg={url:'https://mock-cloud.supabase.co',serviceKey:'mock-service-role-key',shopId:'default'};
    const testPrintCalls:string[]=[];
+   const expensePrintCalls:string[]=[];
+   let expensePrintShouldFail=false;
    sync=createCloudSync(store,cfg,new SupabaseRestClient(cfg,mockFetch),{
     onQueuedJobs:ids=>queuedForPrinter.push(...ids),
     getDesktopStatus:async()=>({hostname:'DESKTOP-SLM39BG',printers:['TVS-E RP 3230','Microsoft Print to PDF'],lastSeen:new Date().toISOString(),appVersion:'1.5.3'}),
-    onTestPrint:async req=>{testPrintCalls.push(`${req.kind}:${req.printer}`);return {ok:true,detail:`Printed on ${req.printer}`};}
+    onTestPrint:async req=>{testPrintCalls.push(`${req.kind}:${req.printer}`);return {ok:true,detail:`Printed on ${req.printer}`};},
+    onExpensePrint:async req=>{
+     expensePrintCalls.push(`${req.input.periodLabel}:${req.input.expenseTotal}`);
+     if(expensePrintShouldFail)return {ok:false,detail:'Paper out'};
+     return {ok:true,detail:`Expense printed (${req.input.periodLabel})`};
+    }
    });
    store.onCommitted=()=>sync!.notifyLocalChange();
    await sync.pushPresence();
@@ -266,6 +273,58 @@ describe('full-loop Desktop SQLite <-> Cloud Web two-way sync and web printing',
    const testResult=(await remoteTest).result as string;
    expect(testResult).toContain('Printed on Microsoft Print to PDF');
    expect(testPrintCalls).toEqual(['counter:Microsoft Print to PDF']);
+
+   // 5. Bidirectional expenses even when Desktop has dirty=1, plus Web -> Desktop expense printing (success, printer failure, offline)
+   // 5a. Desktop saves a local expense (dirty=1), meanwhile Web saves a new expense -> pollExpenses pulls web expense without losing desktop expense
+   store.transaction(s=>{s.expenses=[...s.expenses,{id:'desktop-exp-1',date:'2026-12-06',amount:22000,category:'Grocery',note:'From shop PC'}];});
+   await invokeCloudPos('saveExpense',[{id:'web-exp-2',date:'2026-12-06',amount:9000,category:'Oil',note:'From web while dirty'}],actor);
+   await sync.pollExpenses();
+   const bothOnDesktop=store.read().expenses;
+   expect(bothOnDesktop.some(e=>e.id==='desktop-exp-1'&&e.amount===22000)).toBe(true);
+   expect(bothOnDesktop.some(e=>e.id==='web-exp-2'&&e.amount===9000)).toBe(true);
+
+   // Flush Desktop -> Web: both expenses appear on Web
+   await sync.flushNow();
+   const webState3=(await invokeCloudPos('state',[],actor)).result as any;
+   expect(webState3.expenses.some((e:any)=>e.id==='desktop-exp-1'&&e.amount===22000)).toBe(true);
+   expect(webState3.expenses.some((e:any)=>e.id==='web-exp-2'&&e.amount===9000)).toBe(true);
+
+   // 5b. While Desktop becomes dirty from another sale, Web edits desktop-exp-1 and deletes web-exp-2 -> pollExpenses applies both & flushNow doesn't overwrite/resurrect
+   store.transaction(s=>checkout(s,actor,{key:crypto.randomUUID(),lines:[{id:'cw-plain-naan',qty:1,notes:''}],discount:0,type:'Takeaway',token:'03',payment:'Cash',tendered:5000},false));
+   await invokeCloudPos('saveExpense',[{id:'desktop-exp-1',date:'2026-12-06',amount:25000,category:'Grocery',note:'Edited on web'}],actor);
+   await invokeCloudPos('deleteExpense',['web-exp-2'],actor);
+   await sync.pollExpenses();
+   const afterWebEditDel=store.read().expenses;
+   expect(afterWebEditDel.find(e=>e.id==='desktop-exp-1')).toMatchObject({amount:25000,note:'Edited on web'});
+   expect(afterWebEditDel.some(e=>e.id==='web-exp-2')).toBe(false);
+   await sync.flushNow();
+   const webState4=(await invokeCloudPos('state',[],actor)).result as any;
+   expect(webState4.expenses.find((e:any)=>e.id==='desktop-exp-1')).toMatchObject({amount:25000,note:'Edited on web'});
+   expect(webState4.expenses.some((e:any)=>e.id==='web-exp-2')).toBe(false);
+
+   // 5c. Web prints Expense Bill via online Desktop POS -> succeeds
+   const expPrintPayload={periodLabel:'Day · Today',expenses:[{category:'Grocery',note:'Edited on web',amount:25000,date:'2026-12-06'}],sales:15000,expenseTotal:25000,net:-10000};
+   const remoteExpPrint=invokeCloudPos('printExpenseBill',[expPrintPayload],actor);
+   await new Promise(resolve=>setTimeout(resolve,120));
+   await sync.pollPrintQueue();
+   const expPrintResult=(await remoteExpPrint).result as string;
+   expect(expPrintResult).toBe('Expense printed (Day · Today)');
+   expect(expensePrintCalls).toEqual(['Day · Today:25000']);
+
+   // 5d. Web prints Expense Bill when Desktop printer reports failure -> surfaces error
+   expensePrintShouldFail=true;
+   const failingExpPrint=invokeCloudPos('printExpenseBill',[expPrintPayload],actor);
+   await new Promise(resolve=>setTimeout(resolve,120));
+   await sync.pollPrintQueue();
+   await expect(failingExpPrint).rejects.toThrow('Paper out');
+
+   // 5e. Web prints Expense Bill when Desktop POS is offline -> throws offline error
+   await mockFetch('https://mock-cloud.supabase.co/rest/v1/pos_meta?on_conflict=id',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:'default:desktop',payload:{hostname:'DESKTOP-SLM39BG',printers:[],lastSeen:'2020-01-01T00:00:00.000Z'},revision:1,updated_at:'2020-01-01T00:00:00.000Z'})
+   });
+   await expect(invokeCloudPos('printExpenseBill',[expPrintPayload],actor)).rejects.toThrow(/offline/i);
   }finally{
    sync?.stop();
    store?.close();

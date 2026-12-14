@@ -4,7 +4,7 @@ import {existsSync,mkdirSync,renameSync,rmSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {CATALOG_VERSION,importClientCatalog} from '../../src/domain/catalog';
 import {initialState} from '../../src/domain/seed';
-import {highestBillNumber,itemSchema,settingsSchema,type State,type Session,type StaffUser,type Role} from '../../src/domain/model';
+import {highestBillNumber,itemSchema,settingsSchema,type Job,type Order,type State,type Session,type StaffUser,type Role} from '../../src/domain/model';
 export class Store {
  db:DatabaseSync;
  onCommitted:(()=>void)|null=null;
@@ -21,6 +21,37 @@ export class Store {
  updateCatalog(){if(this.read().catalogVersion===CATALOG_VERSION)return;const folder=join(dirname(this.filename),'backups');mkdirSync(folder,{recursive:true});const destination=join(folder,`before-client-menu-${Date.now()}-${randomBytes(4).toString('hex')}.sqlite`);this.db.prepare('VACUUM INTO ?').run(destination);this.transaction(s=>{importClientCatalog(s);});}
  read():State{const s=JSON.parse(String(this.db.prepare('SELECT payload FROM metadata WHERE id=1').get()!.payload)) as State;if(!Array.isArray(s.expenses))s.expenses=[];s.orders=this.db.prepare('SELECT payload FROM orders ORDER BY rowid DESC').all().map(r=>JSON.parse(String(r.payload)));s.jobs=this.db.prepare('SELECT payload FROM print_jobs ORDER BY rowid').all().map(r=>JSON.parse(String(r.payload)));s.audit=this.db.prepare('SELECT payload FROM audit_events ORDER BY id').all().map(r=>JSON.parse(String(r.payload)));s.sequence=highestBillNumber(s.orders,s.sequence);return s;}
  transaction<T>(fn:(s:State)=>T):T{this.db.exec('BEGIN IMMEDIATE');try{const s=this.read();const beforeOrders=new Map(s.orders.map(o=>[o.id,JSON.stringify(o)]));const beforeJobs=new Map(s.jobs.map(j=>[j.id,JSON.stringify(j)]));const beforeAuditCount=s.audit.length;const result=fn(s);s.sequence=highestBillNumber(s.orders,s.sequence);this.db.prepare('UPDATE metadata SET payload=? WHERE id=1').run(JSON.stringify({...s,orders:[],jobs:[],audit:[]}));const afterOrderIds=new Set(s.orders.map(o=>o.id)),afterJobIds=new Set(s.jobs.map(j=>j.id));const delJobStmt=this.db.prepare('DELETE FROM print_jobs WHERE id=?');for(const id of beforeJobs.keys())if(!afterJobIds.has(id))delJobStmt.run(id);const delJobsByOrder=this.db.prepare('DELETE FROM print_jobs WHERE order_id=?'),delPayByOrder=this.db.prepare('DELETE FROM payments WHERE order_id=?'),delOrder=this.db.prepare('DELETE FROM orders WHERE id=?');for(const id of beforeOrders.keys())if(!afterOrderIds.has(id)){delJobsByOrder.run(id);delPayByOrder.run(id);delOrder.run(id);}const orderStmt=this.db.prepare('INSERT INTO orders VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET reference=excluded.reference,request_key=excluded.request_key,payload=excluded.payload');const payStmt=this.db.prepare('INSERT INTO payments VALUES(?,?,?) ON CONFLICT(order_id) DO UPDATE SET method=excluded.method,amount=excluded.amount');const cleanRefJob=this.db.prepare('DELETE FROM print_jobs WHERE order_id IN (SELECT id FROM orders WHERE (reference=? OR request_key=?) AND id!=?)');const cleanRefPay=this.db.prepare('DELETE FROM payments WHERE order_id IN (SELECT id FROM orders WHERE (reference=? OR request_key=?) AND id!=?)');const cleanRefOrd=this.db.prepare('DELETE FROM orders WHERE (reference=? OR request_key=?) AND id!=?');for(const o of [...s.orders].reverse()){const nextJson=JSON.stringify(o);if(beforeOrders.get(o.id)===nextJson)continue;cleanRefJob.run(o.reference,o.key,o.id);cleanRefPay.run(o.reference,o.key,o.id);cleanRefOrd.run(o.reference,o.key,o.id);orderStmt.run(o.id,o.reference,o.key,nextJson);payStmt.run(o.id,o.payment,o.totals.total);}const jobStmt=this.db.prepare('INSERT INTO print_jobs VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,payload=excluded.payload');for(const j of s.jobs){if(!afterOrderIds.has(j.orderId))continue;const nextJson=JSON.stringify(j);if(beforeJobs.get(j.id)===nextJson)continue;jobStmt.run(j.id,j.orderId,j.kind,j.state,nextJson);}const auditStmt=this.db.prepare('INSERT INTO audit_events(payload) VALUES(?)');for(const a of s.audit.slice(beforeAuditCount))auditStmt.run(JSON.stringify(a));this.db.exec('COMMIT');const out=structuredClone(result);this.emitCommitted();return out;}catch(e){this.db.exec('ROLLBACK');throw e;}}
+ checkoutFast(key:string,fn:(s:State)=>Order):{order:Order;jobs:Job[];existed:boolean}{
+  this.db.exec('BEGIN IMMEDIATE');
+  try{
+   const existingRow=this.db.prepare('SELECT id,payload FROM orders WHERE request_key=?').get(key) as {id:string;payload:string}|undefined;
+   if(existingRow){
+    const jobs=this.db.prepare('SELECT payload FROM print_jobs WHERE order_id=? ORDER BY rowid').all(existingRow.id).map(r=>JSON.parse(String(r.payload)) as Job);
+    this.db.exec('COMMIT');
+    return {order:JSON.parse(String(existingRow.payload)) as Order,jobs,existed:true};
+   }
+   const s=JSON.parse(String(this.db.prepare('SELECT payload FROM metadata WHERE id=1').get()!.payload)) as State;
+   if(!Array.isArray(s.expenses))s.expenses=[];
+   s.orders=this.db.prepare('SELECT payload FROM orders ORDER BY rowid DESC LIMIT 500').all().map(r=>JSON.parse(String(r.payload)) as Order);
+   s.jobs=[];
+   s.audit=[];
+   s.sequence=highestBillNumber(s.orders,s.sequence);
+   const order=fn(s);
+   s.sequence=highestBillNumber([order,...s.orders],s.sequence);
+   this.db.prepare('UPDATE metadata SET payload=? WHERE id=1').run(JSON.stringify({...s,orders:[],jobs:[],audit:[]}));
+   this.db.prepare('INSERT INTO orders VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET reference=excluded.reference,request_key=excluded.request_key,payload=excluded.payload').run(order.id,order.reference,order.key,JSON.stringify(order));
+   this.db.prepare('INSERT INTO payments VALUES(?,?,?) ON CONFLICT(order_id) DO UPDATE SET method=excluded.method,amount=excluded.amount').run(order.id,order.payment,order.totals.total);
+   const jobStmt=this.db.prepare('INSERT INTO print_jobs VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,payload=excluded.payload');
+   const jobs=s.jobs.filter(j=>j.orderId===order.id);
+   for(const j of jobs)jobStmt.run(j.id,j.orderId,j.kind,j.state,JSON.stringify(j));
+   const auditStmt=this.db.prepare('INSERT INTO audit_events(payload) VALUES(?)');
+   for(const a of s.audit)auditStmt.run(JSON.stringify(a));
+   this.db.exec('COMMIT');
+   const out={order:structuredClone(order),jobs:structuredClone(jobs),existed:false};
+   this.emitCommitted();
+   return out;
+  }catch(e){this.db.exec('ROLLBACK');throw e;}
+ }
  hasUsers(){return !!this.db.prepare('SELECT 1 FROM users LIMIT 1').get();}
  isUserActive(username:string){return !!this.db.prepare('SELECT 1 FROM users WHERE username=? AND active=1').get(username);}
  listUsers():StaffUser[]{return (this.db.prepare('SELECT username,role,active FROM users ORDER BY role ASC, username ASC').all() as {username:string;role:Role;active:number}[]).map(r=>({username:String(r.username),role:r.role,active:Number(r.active)===1}));}

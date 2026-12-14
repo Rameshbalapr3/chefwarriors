@@ -182,3 +182,42 @@
 @media(min-width:801px) and (max-height:900px){
  .billing-shell .order-adjustments[open] .adjustment-rows{position:absolute;bottom:100%;left:0;right:0;padding:10px;background:#102735;border:1px solid #ffd15c66;border-radius:8px;z-index:12;box-shadow:0 -10px 28px #000b}
 }
+.menu-product-card{position:relative;display:flex;flex-direction:column;min-width:0;height:100%}
+.menu-product-card>.menu-product{width:100%;height:100%;flex:1}
+.shell .menu-product-card .menu-product-info-btn:not(.primary){position:absolute;top:7px;right:7px;z-index:3;display:grid;place-items:center;width:28px;height:28px;min-width:28px;min-height:28px;padding:0;border-radius:999px;background:#0a1823e6;border:1px solid #ffd15c80;color:#ffd15c;box-shadow:0 1px 4px #0008}
+.shell .menu-product-card .menu-product-info-btn:not(.primary):hover{background:#172e3d;border-color:#ffd15c;color:#ffe699}
+.combo-details{display:grid;gap:14px;margin-top:4px}
+.combo-details-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.combo-details-meta strong{color:#ffd15c;font-size:1.15em}
+.combo-details-badge{padding:3px 10px;border-radius:999px;background:#142b3a;border:1px solid #2b485b;color:#c9d8e2;font-size:.82em;font-weight:600}
+.combo-details-soldout{padding:3px 10px;border-radius:999px;background:#472b33;color:#f3a0ac;font-size:.82em;font-weight:600}
+.combo-details-section{display:grid;gap:6px;padding:10px 12px;border:1px solid #243744;border-radius:10px;background:#0e202d}
+.combo-details-section small{color:#91a5b4;font-size:.82em;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.combo-items-list,.combo-options-list{margin:0;padding-left:18px;display:grid;gap:5px;color:#eef4f8;font-size:.95em;line-height:1.4}
+.combo-details-actions{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:2px}
+.payment-label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.shell .split-toggle:not(.selected){min-height:24px;padding:2px 10px;font-size:11px;border-radius:999px;background:#102330;border-color:#2c4657;color:#ffd15c}
+.shell .split-toggle.selected{min-height:24px;padding:2px 10px;font-size:11px;border-radius:999px}
+.split-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;padding:6px 10px;border-radius:8px;background:#102330;border:1px solid #ffd15c66;color:#ffe197;font-size:11px;font-weight:600}
+.split-summary small{color:#91a5b4;font-weight:500}
+.split-payment{display:grid;gap:12px;margin-top:4px}
+.split-payment-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:10px;background:#0e202d;border:1px solid #243744}
+.split-payment-head small{display:block;color:#91a5b4;font-size:11px}
+.split-payment-head strong{font-size:18px;color:#ffd15c}
+.split-half-btn{min-height:36px;padding:6px 12px;font-size:12px}
+.split-rows{display:grid;gap:10px}
+.split-row{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) auto;gap:8px;align-items:end}
+.split-amount-label{margin:0;gap:4px;font-size:11px}
+.split-remove-btn{min-width:40px;min-height:44px;padding:0}
+.split-add-btn{justify-self:start;min-height:38px;padding:6px 12px;font-size:12px}
+.split-cash-box{display:grid;gap:6px;padding:10px 12px;border-radius:10px;background:#0e202d;border:1px solid #243744}
+.split-cash-box label{margin:0}
+.split-change{margin:0;font-size:12px;color:#b8c7d0}
+.split-status{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:#261a20;border:1px solid #6b3b44;color:#f5b7bf;font-size:12px}
+.split-status.is-ready{background:#122922;border-color:#286852;color:#8be3bd}
+.split-actions{display:flex;justify-content:flex-end;gap:10px}
+.shell .search:focus-within{border-color:var(--yellow);outline:2px solid var(--yellow);outline-offset:2px}
+.shell .search input:focus-visible{outline:none}
+.amend-actions{position:sticky;bottom:-24px;background:#0c1d29;padding:12px 0 20px;margin-bottom:-20px;border-top:1px solid #243744;z-index:4}
+.shell .toast{top:14px;left:50%;right:auto;bottom:auto;transform:translateX(-50%);pointer-events:none}
+@media(max-width:800px){.shell .toast{top:auto;bottom:16px;left:50%;right:auto;transform:translateX(-50%)}}

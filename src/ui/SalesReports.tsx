@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {Download,ChartNoAxesCombined} from 'lucide-react';
-import {billHistoryByDay,billRangeLabel,csvCell,localDate,localMonth,money,monthlyOrderTotals,tokenHistoryByDay,type Order} from '../domain/model';
+import {PAYMENT_METHODS,billHistoryByDay,billRangeLabel,csvCell,localDate,localMonth,money,monthlyOrderTotals,orderPayments,tokenHistoryByDay,type Order} from '../domain/model';
 import {ResponsiveSelect} from './ResponsiveSelect';
 
 const today=()=>localDate(new Date().toISOString());
@@ -17,7 +17,7 @@ export function SalesReports({orders}:{orders:Order[]}){
  const paid=selected.filter(o=>o.state==='paid'),cancelled=selected.filter(o=>o.state==='cancelled');
  const totals=paid.reduce((sum,o)=>({subtotal:sum.subtotal+o.totals.subtotal,discount:sum.discount+o.totals.discount,tax:sum.tax+o.totals.tax,rounding:sum.rounding+o.totals.rounding,total:sum.total+o.totals.total}),{subtotal:0,discount:0,tax:0,rounding:0,total:0});
  const cancelledTotal=cancelled.reduce((sum,o)=>sum+o.totals.total,0);
- const payments=['Cash','UPI','Card','Online App'].map(method=>{const matching=paid.filter(o=>o.payment===method);return {method,count:matching.length,total:matching.reduce((sum,o)=>sum+o.totals.total,0)};});
+ const payments=PAYMENT_METHODS.map(method=>{const matching=paid.filter(o=>orderPayments(o).some(p=>p.method===method));const total=paid.reduce((sum,o)=>sum+orderPayments(o).filter(p=>p.method===method).reduce((s,p)=>s+p.amount,0),0);return {method,count:matching.length,total};});
  const types=['Takeaway','Dine-in'].map(type=>{const matching=paid.filter(o=>o.type===type);return {type,count:matching.length,total:matching.reduce((sum,o)=>sum+o.totals.total,0)};});
  const itemMap=new Map<string,ItemSales>(),dayMap=new Map<string,{day:string;count:number;total:number;cancelled:number}>();
  for(const o of selected){const day=localDate(o.created),row=dayMap.get(day)||{day,count:0,total:0,cancelled:0};if(o.state==='paid'){row.count++;row.total+=o.totals.total;}else row.cancelled++;dayMap.set(day,row);}

@@ -3,7 +3,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {Store} from '../database/store';
 import type {DesktopStatus,Expense,Order,State} from '../../src/domain/model';
 import {expenseSchema,highestBillNumber,itemSchema,normalizeExpenses,settingsSchema} from '../../src/domain/model';
-import {SupabaseRestClient,type RemoteMeta,type TestPrintMeta,type TestPrintRequest} from './client';
+import {SupabaseRestClient,type ExpensePrintRequest,type ExpensePrintMeta,type RemoteExpense,type RemoteMeta,type TestPrintMeta,type TestPrintRequest} from './client';
 import type {SupabaseSyncConfig} from './config';
 
 type Cursor={last_push_at:string|null;last_pull_at:string|null;last_remote_updated_at:string|null;dirty:number;revision:number};
@@ -21,6 +21,10 @@ function ensureCursor(db:DatabaseSync){
   kind TEXT NOT NULL,
   record_id TEXT NOT NULL,
   PRIMARY KEY(kind, record_id)
+ );
+ CREATE TABLE IF NOT EXISTS sync_expense_known(
+  record_id TEXT PRIMARY KEY,
+  hash TEXT NOT NULL
  );`);
 }
 
@@ -50,6 +54,94 @@ function fingerprint(payload:unknown){
  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
+function expenseFingerprint(e:Expense){
+ return fingerprint({id:e.id,date:e.date,amount:e.amount,category:e.category,note:e.note||''});
+}
+
+function readExpenseKnown(db:DatabaseSync):Map<string,string>{
+ ensureCursor(db);
+ const map=new Map<string,string>();
+ for(const row of db.prepare('SELECT record_id,hash FROM sync_expense_known').all() as {record_id:string;hash:string}[]){
+  map.set(row.record_id,row.hash);
+ }
+ for(const id of readKnown(db,'expenses')){
+  if(!map.has(id))map.set(id,'');
+ }
+ return map;
+}
+
+function writeExpenseKnown(db:DatabaseSync,entries:Map<string,string>){
+ ensureCursor(db);
+ db.prepare('DELETE FROM sync_expense_known').run();
+ const insert=db.prepare('INSERT INTO sync_expense_known(record_id,hash) VALUES(?,?)');
+ for(const [id,hash] of entries)insert.run(id,hash);
+ writeKnown(db,'expenses',entries.keys());
+}
+
+function reconcileRemoteExpenses(
+ current:Expense[]|undefined,
+ remoteRows:RemoteExpense[],
+ knownExpenses:Map<string,string>,
+ isDirty:boolean,
+ lastPushAt:string|null
+):{expenses:Expense[];nextKnown:Map<string,string>}{
+ const local=normalizeExpenses(current);
+ const localById=new Map(local.map(e=>[e.id,e]));
+ const remoteById=new Map<string,{expense:Expense;hash:string;updatedAt:string}>();
+ for(const row of remoteRows){
+  const parsed=expenseSchema.safeParse(row.payload);
+  if(!parsed.success||parsed.data.id!==row.id)continue;
+  const expense=parsed.data as Expense;
+  remoteById.set(expense.id,{expense,hash:expenseFingerprint(expense),updatedAt:row.updated_at||''});
+ }
+ const nextById=new Map<string,Expense>();
+ const nextKnown=new Map<string,string>(knownExpenses);
+ for(const [id,localExp] of localById){
+  const localHash=expenseFingerprint(localExp);
+  const knownHash=knownExpenses.get(id);
+  const remote=remoteById.get(id);
+  if(!remote){
+   if(knownHash!==undefined){
+    if(!isDirty||knownHash===localHash){
+     nextKnown.delete(id);
+     continue;
+    }
+    nextById.set(id,localExp);
+    continue;
+   }
+   nextById.set(id,localExp);
+   continue;
+  }
+  if(remote.hash===localHash){
+   nextById.set(id,remote.expense);
+   nextKnown.set(id,remote.hash);
+   continue;
+  }
+  if(!isDirty||(knownHash!==undefined&&knownHash===localHash)){
+   nextById.set(id,remote.expense);
+   nextKnown.set(id,remote.hash);
+   continue;
+  }
+  if(knownHash!==undefined&&knownHash===remote.hash){
+   nextById.set(id,localExp);
+   continue;
+  }
+  if(lastPushAt&&remote.updatedAt>lastPushAt){
+   nextById.set(id,remote.expense);
+   nextKnown.set(id,remote.hash);
+  }else{
+   nextById.set(id,localExp);
+  }
+ }
+ for(const [id,remote] of remoteById){
+  if(localById.has(id))continue;
+  if(knownExpenses.has(id)&&isDirty)continue;
+  nextById.set(id,remote.expense);
+  nextKnown.set(id,remote.hash);
+ }
+ return {expenses:[...nextById.values()],nextKnown};
+}
+
 export type CloudSync={
  enabled:boolean;
  notifyLocalChange:()=>void;
@@ -58,6 +150,8 @@ export type CloudSync={
  flushNow:()=>Promise<void>;
  /** Pull only remote queued print jobs and notify the desktop worker. */
  pollPrintQueue:()=>Promise<void>;
+ /** Pull remote expenses (works even while local push is pending). */
+ pollExpenses:()=>Promise<void>;
  pushPresence:()=>Promise<void>;
  getSyncInfo:()=>{lastPushAt:string|null;lastPullAt:string|null};
 };
@@ -66,6 +160,7 @@ export type CloudSyncOptions={
  onQueuedJobs?:(ids:string[])=>void;
  getDesktopStatus?:()=>Promise<DesktopStatus|null>;
  onTestPrint?:(req:TestPrintRequest)=>Promise<{ok:boolean;detail:string}>;
+ onExpensePrint?:(req:ExpensePrintRequest)=>Promise<{ok:boolean;detail:string}>;
 };
 
 const JOB_STATE_RANK:Record<State['jobs'][number]['state'],number>={
@@ -92,7 +187,7 @@ function mergeJobState(existing:State['jobs'][number],incoming:State['jobs'][num
 
 export function createNoopCloudSync():CloudSync{
  const noop=async()=>{};
- return {enabled:false,notifyLocalChange(){},start(){},stop(){},flushNow:noop,pollPrintQueue:noop,pushPresence:noop,getSyncInfo:()=>({lastPushAt:null,lastPullAt:null})};
+ return {enabled:false,notifyLocalChange(){},start(){},stop(){},flushNow:noop,pollPrintQueue:noop,pollExpenses:noop,pushPresence:noop,getSyncInfo:()=>({lastPushAt:null,lastPullAt:null})};
 }
 
 export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:SupabaseRestClient=new SupabaseRestClient(config),options:CloudSyncOptions={}):CloudSync{
@@ -106,6 +201,7 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
  let expenseRunning=false;
  let presenceRunning=false;
  let handledTestPrintId='';
+ let handledExpensePrintId='';
  let stopped=false;
  let applyingRemote=false;
  /** Bumps on every local dirty mark so a mid-push save is not cleared as clean. */
@@ -135,18 +231,19 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   const now=new Date().toISOString();
   const localOrderIds=new Set(state.orders.map(o=>o.id));
   const localJobIds=new Set(state.jobs.map(j=>j.id));
-  const localExpenseIds=new Set(normalizeExpenses(state.expenses).map(e=>e.id));
+  const localExpenses=normalizeExpenses(state.expenses);
+  const localExpenseById=new Map(localExpenses.map(e=>[e.id,e]));
   const users=store.db.prepare('SELECT username,salt,hash,role,active FROM users').all().map((u:any)=>({username:String(u.username),salt:String(u.salt),hash:String(u.hash),role:String(u.role),active:Number(u.active)===1,updated_at:now}));
   const localUsernames=new Set(users.map(u=>u.username));
 
   const knownOrders=readKnown(store.db,'orders');
   const knownJobs=readKnown(store.db,'jobs');
   const knownUsers=readKnown(store.db,'users');
-  const knownExpenses=readKnown(store.db,'expenses');
+  const knownExpenses=readExpenseKnown(store.db);
   const deleteOrderIds=[...knownOrders].filter(id=>!localOrderIds.has(id));
   const deleteJobIds=[...knownJobs].filter(id=>!localJobIds.has(id));
   const deleteUsernames=[...knownUsers].filter(name=>!localUsernames.has(name));
-  const deleteExpenseIds=[...knownExpenses].filter(id=>!localExpenseIds.has(id));
+  const deleteExpenseIds=[...knownExpenses.keys()].filter(id=>!localExpenseById.has(id));
 
   // Remote FK: remove jobs before orders.
   await client.deleteJobs(deleteJobIds);
@@ -156,7 +253,8 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
 
   const orders=state.orders.map(o=>({id:o.id,reference:o.reference,request_key:o.key,payload:o,updated_at:o.created||now}));
   const jobs=state.jobs.map(j=>({id:j.id,order_id:j.orderId,kind:j.kind,state:j.state,payload:j,updated_at:j.attempts.slice(-1)[0]?.at||now}));
-  const expenses=normalizeExpenses(state.expenses).map(e=>({id:e.id,shop_id:config.shopId,payload:e,updated_at:now}));
+  const changedExpenses=localExpenses.filter(e=>knownExpenses.get(e.id)!==expenseFingerprint(e));
+  const expenses=changedExpenses.map(e=>({id:e.id,shop_id:config.shopId,payload:e,updated_at:now}));
   const audit=state.audit.map(a=>({fingerprint:fingerprint(a),payload:a}));
   await client.upsertMeta(metaPayload,revision);
   // Skip local orders that collide with a different remote id on reference/key (avoids 409 sticky dirty).
@@ -182,12 +280,19 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   await client.upsertJobs(jobs);
   await client.upsertUsers(users);
   await client.upsertExpenses(expenses);
-  await client.upsertAudit(audit);
+  try{
+   await client.upsertAudit(audit);
+  }catch(error){
+   console.warn('POS audit sync deferred',error instanceof Error?error.message:error);
+  }
 
   writeKnown(store.db,'orders',localOrderIds);
   writeKnown(store.db,'jobs',localJobIds);
   writeKnown(store.db,'users',localUsernames);
-  writeKnown(store.db,'expenses',localExpenseIds);
+  const nextExpenseKnown=new Map(knownExpenses);
+  for(const id of deleteExpenseIds)nextExpenseKnown.delete(id);
+  for(const e of changedExpenses)nextExpenseKnown.set(e.id,expenseFingerprint(e));
+  writeExpenseKnown(store.db,nextExpenseKnown);
   // Keep dirty if another local write landed while this push was in flight.
   if(dirtyGeneration!==pushGeneration){
    store.db.prepare('UPDATE sync_cursor SET last_push_at=?,revision=?,dirty=1 WHERE id=1').run(now,revision);
@@ -215,20 +320,19 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   const knownOrders=readKnown(store.db,'orders');
   const knownJobs=readKnown(store.db,'jobs');
   const knownUsers=readKnown(store.db,'users');
-  const knownExpenses=readKnown(store.db,'expenses');
+  const knownExpenses=readExpenseKnown(store.db);
   // Only delete locally when we previously saw the row on remote (avoids wiping unsynced local creates).
   const removeOrderIds=new Set([...knownOrders].filter(id=>!remoteOrderIds.has(id)));
   const removeJobIds=new Set([...knownJobs].filter(id=>!remoteJobIds.has(id)));
   const removeUsernames=[...knownUsers].filter(name=>!remoteUsernames.has(name));
-  const removeExpenseIds=new Set([...knownExpenses].filter(id=>!remoteExpenseIds.has(id)));
 
   applyingRemote=true;
   let newlyQueued:string[]=[];
+  let nextExpenseKnown=knownExpenses;
   try{
    newlyQueued=store.transaction(s=>{
     if(removeOrderIds.size)s.orders=s.orders.filter(o=>!removeOrderIds.has(o.id));
     if(removeJobIds.size||removeOrderIds.size)s.jobs=s.jobs.filter(j=>!removeJobIds.has(j.id)&&!removeOrderIds.has(j.orderId));
-    if(removeExpenseIds.size)s.expenses=normalizeExpenses(s.expenses).filter(e=>!removeExpenseIds.has(e.id));
 
     const byId=new Map(s.orders.map(o=>[o.id,o]));
     const byKey=new Map(s.orders.map(o=>[o.key,o]));
@@ -264,16 +368,9 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
      if(job.state==='queued')queuedIds.push(job.id);
     }
 
-    const expenseById=new Map(normalizeExpenses(s.expenses).map(e=>[e.id,e]));
-    for(const row of remoteExpenses){
-     const parsed=expenseSchema.safeParse(row.payload);
-     if(!parsed.success||parsed.data.id!==row.id)continue;
-     const expense=parsed.data as Expense;
-     const existing=expenseById.get(row.id);
-     if(existing){Object.assign(existing,expense);continue;}
-     expenseById.set(expense.id,expense);
-    }
-    s.expenses=[...expenseById.values()];
+    const reconciled=reconcileRemoteExpenses(s.expenses,remoteExpenses,knownExpenses,false,cursor.last_push_at);
+    s.expenses=reconciled.expenses;
+    nextExpenseKnown=reconciled.nextKnown;
 
     if(remoteMeta?.payload&&(!cursor.last_remote_updated_at||remoteMeta.updated_at!==cursor.last_remote_updated_at)){
      const payload=remoteMeta.payload as Partial<State>;
@@ -322,42 +419,32 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   writeKnown(store.db,'orders',remoteOrderIds);
   writeKnown(store.db,'jobs',remoteJobIds);
   writeKnown(store.db,'users',remoteUsernames);
-  writeKnown(store.db,'expenses',remoteExpenseIds);
+  writeExpenseKnown(store.db,nextExpenseKnown);
   const now=new Date().toISOString();
   store.db.prepare('UPDATE sync_cursor SET last_pull_at=?, last_remote_updated_at=COALESCE(?, last_remote_updated_at) WHERE id=1').run(now,remoteMeta?.updated_at||null);
   if(newlyQueued.length)options.onQueuedJobs?.(newlyQueued);
  }
 
- /** Lightweight expense-only pull so web entries appear on desktop in a few seconds. */
+ /** Lightweight two-way expense pull: adopts new/edited/deleted web expenses even while other local changes are pending push. */
  async function runExpensePoll(){
   if(expenseRunning||running||stopped)return;
   const cursor=readCursor(store.db);
-  if(cursor.dirty)return;
   expenseRunning=true;
   try{
    const remoteExpenses=await client.listExpenses();
-   const remoteExpenseIds=new Set(remoteExpenses.map(e=>e.id));
-   const knownExpenses=readKnown(store.db,'expenses');
-   const removeExpenseIds=new Set([...knownExpenses].filter(id=>!remoteExpenseIds.has(id)));
+   const knownExpenses=readExpenseKnown(store.db);
+   let nextExpenseKnown=knownExpenses;
    applyingRemote=true;
    try{
     store.transaction(s=>{
-     if(removeExpenseIds.size)s.expenses=normalizeExpenses(s.expenses).filter(e=>!removeExpenseIds.has(e.id));
-     const expenseById=new Map(normalizeExpenses(s.expenses).map(e=>[e.id,e]));
-     for(const row of remoteExpenses){
-      const parsed=expenseSchema.safeParse(row.payload);
-      if(!parsed.success||parsed.data.id!==row.id)continue;
-      const expense=parsed.data as Expense;
-      const existing=expenseById.get(row.id);
-      if(existing){Object.assign(existing,expense);continue;}
-      expenseById.set(expense.id,expense);
-     }
-     s.expenses=[...expenseById.values()];
+     const reconciled=reconcileRemoteExpenses(s.expenses,remoteExpenses,knownExpenses,Boolean(cursor.dirty),cursor.last_push_at);
+     s.expenses=reconciled.expenses;
+     nextExpenseKnown=reconciled.nextKnown;
     });
    }finally{
     applyingRemote=false;
    }
-   writeKnown(store.db,'expenses',remoteExpenseIds);
+   writeExpenseKnown(store.db,nextExpenseKnown);
   }catch(error){
    console.warn('POS expense sync deferred',error instanceof Error?error.message:error);
   }finally{
@@ -383,9 +470,10 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   if(queueRunning||running||stopped)return;
   queueRunning=true;
   try{
-   const [remoteJobs,testPrintRows]=await Promise.all([
+   const [remoteJobs,testPrintRows,expensePrintRows]=await Promise.all([
     client.listQueuedJobs(),
-    options.onTestPrint?(client.getTestPrint?.().catch(()=>[] as RemoteMeta[])??Promise.resolve([] as RemoteMeta[])):Promise.resolve([] as RemoteMeta[])
+    options.onTestPrint?(client.getTestPrint?.().catch(()=>[] as RemoteMeta[])??Promise.resolve([] as RemoteMeta[])):Promise.resolve([] as RemoteMeta[]),
+    options.onExpensePrint?(client.getExpensePrint?.().catch(()=>[] as RemoteMeta[])??Promise.resolve([] as RemoteMeta[])):Promise.resolve([] as RemoteMeta[])
    ]);
    const testMeta=testPrintRows?.[0]?.payload as TestPrintMeta|undefined;
    const testReq=testMeta?.request;
@@ -398,6 +486,20 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
       await client.upsertTestPrint?.({result:{id:testReq.id,ok:outcome.ok,detail:outcome.detail,completedAt:new Date().toISOString()}});
      }catch(error){
       await client.upsertTestPrint?.({result:{id:testReq.id,ok:false,detail:error instanceof Error?error.message:'Remote test print failed',completedAt:new Date().toISOString()}}).catch(()=>{});
+     }
+    }
+   }
+   const expenseMeta=expensePrintRows?.[0]?.payload as ExpensePrintMeta|undefined;
+   const expenseReq=expenseMeta?.request;
+   if(expenseReq?.id&&expenseReq.id!==handledExpensePrintId&&expenseMeta?.result?.id!==expenseReq.id&&options.onExpensePrint){
+    const requestedAt=Date.parse(expenseReq.requestedAt||'');
+    if(!Number.isFinite(requestedAt)||Date.now()-requestedAt<120_000){
+     handledExpensePrintId=expenseReq.id;
+     try{
+      const outcome=await options.onExpensePrint(expenseReq);
+      await client.upsertExpensePrint?.({result:{id:expenseReq.id,ok:outcome.ok,detail:outcome.detail,completedAt:new Date().toISOString()}});
+     }catch(error){
+      await client.upsertExpensePrint?.({result:{id:expenseReq.id,ok:false,detail:error instanceof Error?error.message:'Remote expense print failed',completedAt:new Date().toISOString()}}).catch(()=>{});
      }
     }
    }
@@ -507,6 +609,7 @@ export function createCloudSync(store:Store,config:SupabaseSyncConfig,client:Sup
   },
   async flushNow(){await cycle();},
   async pollPrintQueue(){await runPrintQueuePoll();},
+  async pollExpenses(){await runExpensePoll();},
   async pushPresence(){await pushDesktopPresence();},
   getSyncInfo(){
    try{const c=readCursor(store.db);return {lastPushAt:c.last_push_at,lastPullAt:c.last_pull_at};}

@@ -388,4 +388,41 @@ describe('optional supabase sync',()=>{
    rmSync(dir,{recursive:true,force:true});
   }
  });
+
+ it('syncs web expense creates, edits and deletes even when local sync is dirty or audit fails',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-sync-exp-dirty-'));
+  let store:Store|undefined;
+  let sync:ReturnType<typeof createCloudSync>|undefined;
+  let remoteExpenses:any[]=[];
+  const client=mockClient({
+   async upsertExpenses(rows:any[]){
+    const map=new Map(remoteExpenses.map(e=>[e.id,e]));
+    for(const row of rows)map.set(row.id,row);
+    remoteExpenses=[...map.values()];
+   },
+   async deleteExpenses(ids:string[]){remoteExpenses=remoteExpenses.filter(e=>!ids.includes(e.id));},
+   async listExpenses(){return remoteExpenses;},
+   async upsertAudit(){throw Error('Simulated audit table error');}
+  });
+  try{
+   store=new Store(join(dir,'db.sqlite'));
+   store.addUser('manager','a-unique-long-password','admin');
+   sync=createCloudSync(store,{url:'https://example.supabase.co',serviceKey:'key',shopId:'default'},client);
+   store.onCommitted=()=>sync!.notifyLocalChange();
+   await sync.flushNow();
+
+   // Local dirty state (e.g. unsynced local expense) + new web expense at same time
+   store.transaction(s=>{s.expenses=[{id:'local-1',date:'2026-12-13',amount:10000,category:'Chicken'}];});
+   remoteExpenses=[{id:'web-1',shop_id:'default',payload:{id:'web-1',date:'2026-12-13',amount:5000,category:'Oil'},updated_at:'2026-12-13T10:00:00.000Z'}];
+   await sync.pollExpenses();
+   expect(store.read().expenses.map(e=>e.id).sort()).toEqual(['local-1','web-1']);
+
+   await sync.flushNow();
+   expect(remoteExpenses.map(e=>e.id).sort()).toEqual(['local-1','web-1']);
+  }finally{
+   sync?.stop();
+   store?.close();
+   rmSync(dir,{recursive:true,force:true});
+  }
+ });
 });

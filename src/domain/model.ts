@@ -4,9 +4,21 @@ const productPhotoDataUrl=/^data:image\/jpeg;base64,[A-Za-z0-9+/=\s]+$/;
 const productPhotoHttp=/^https:\/\/\S{8,2000}$/i;
 export const itemSchema=z.object({id:z.string().min(1),name:z.string().trim().min(1).max(100),category:z.string().trim().min(1).max(40),price:z.number().int().min(0).max(10000000),available:z.boolean(),image:z.number().int().min(0).max(15),photo:z.string().max(400000).refine(value=>productPhotoPath.test(value)||productPhotoDataUrl.test(value)||productPhotoHttp.test(value),'Use a saved product photo, JPEG upload, or cloud photo URL').optional(),description:z.string().max(800).optional(),options:z.array(z.object({name:z.string().min(1).max(60),values:z.array(z.string().min(1).max(60)).min(1).max(10)})).max(8).optional()});
 export type Item=z.infer<typeof itemSchema>;
-export const settingsSchema=z.object({shop:z.string().trim().min(1).max(80),address:z.string().max(200),phone:z.string().max(30),taxRate:z.number().min(0).max(100),rounding:z.enum(['paise','rupee']),width:z.enum(['58','80']),counter:z.string().max(200),kitchen:z.string().max(200),sharedPrinter:z.boolean(),gstin:z.string().trim().max(30).optional(),enableKOT:z.boolean().optional()});
+export const taxModeSchema=z.enum(['none','exclusive','inclusive']);
+export type TaxMode=z.infer<typeof taxModeSchema>;
+export const settingsSchema=z.object({shop:z.string().trim().min(1).max(80),address:z.string().max(200),phone:z.string().max(30),taxRate:z.number().min(0).max(100),taxMode:taxModeSchema.optional(),rounding:z.enum(['paise','rupee']),width:z.enum(['58','80']),counter:z.string().max(200),kitchen:z.string().max(200),sharedPrinter:z.boolean(),gstin:z.string().trim().max(30).optional(),enableKOT:z.boolean().optional()});
 export type Settings=z.infer<typeof settingsSchema>;
-export const checkoutSchema=z.object({key:z.string().min(8).max(100),lines:z.array(z.object({id:z.string(),lineId:z.string().max(100).optional(),choices:z.record(z.string().max(60),z.string().max(60)).optional(),qty:z.number().int().min(1).max(999),notes:z.string().max(300)})).min(1).max(100),discount:z.number().int().min(0).max(100000000),type:z.enum(['Dine-in','Takeaway']),token:z.string().trim().min(1).max(40),payment:z.enum(['Cash','UPI','Card','Online App']),tendered:z.number().int().min(0).max(100000000),simulation:z.enum(['preview','kitchen-failure','both-fail','unknown']).optional()});
+export function resolveTaxMode(settings:Pick<Settings,'taxRate'|'taxMode'>):TaxMode{
+ if(settings.taxMode==='none')return 'none';
+ if(settings.taxRate<=0)return 'none';
+ return settings.taxMode||'exclusive';
+}
+export const PAYMENT_METHODS=['Cash','UPI','Card','Online App'] as const;
+export const paymentMethodSchema=z.enum(PAYMENT_METHODS);
+export type PaymentMethod=z.infer<typeof paymentMethodSchema>;
+export const paymentSplitSchema=z.object({method:paymentMethodSchema,amount:z.number().int().min(1).max(100000000)});
+export type PaymentSplit=z.infer<typeof paymentSplitSchema>;
+export const checkoutSchema=z.object({key:z.string().min(8).max(100),lines:z.array(z.object({id:z.string(),lineId:z.string().max(100).optional(),choices:z.record(z.string().max(60),z.string().max(60)).optional(),qty:z.number().int().min(1).max(999),notes:z.string().max(300)})).min(1).max(100),discount:z.number().int().min(0).max(100000000),type:z.enum(['Dine-in','Takeaway']),token:z.string().trim().min(1).max(40),payment:z.enum(['Cash','UPI','Card','Online App','Split']),payments:z.array(paymentSplitSchema).min(2).max(4).optional(),tendered:z.number().int().min(0).max(100000000),simulation:z.enum(['preview','kitchen-failure','both-fail','unknown']).optional()});
 export type Checkout=z.infer<typeof checkoutSchema>;
 /** Correct a paid bill: keep/replace lines, change qty, and optionally change payment. Same invoice number. */
 export const amendOrderSchema=z.object({
@@ -14,7 +26,8 @@ export const amendOrderSchema=z.object({
  reason:z.string().trim().min(1).max(300),
  type:z.enum(['Dine-in','Takeaway']).optional(),
  token:z.string().trim().min(1).max(40).optional(),
- payment:z.enum(['Cash','UPI','Card','Online App']).optional(),
+ payment:z.enum(['Cash','UPI','Card','Online App','Split']).optional(),
+ payments:z.array(paymentSplitSchema).min(2).max(4).optional(),
  tendered:z.number().int().min(0).max(100000000).optional(),
  lines:z.array(z.object({
   keepIndex:z.number().int().min(0).max(99).optional(),
@@ -28,23 +41,40 @@ export const amendOrderSchema=z.object({
 });
 export type AmendOrder=z.infer<typeof amendOrderSchema>;
 export type Money={subtotal:number;discount:number;tax:number;rounding:number;total:number};
-export type Order={id:string;reference:string;key:string;created:string;state:'paid'|'cancelled';reason?:string;amendedAt?:string;amendReason?:string;adminSale?:boolean;type:Checkout['type'];token:string;dailyToken?:number;payment:Checkout['payment'];tendered:number;change:number;lines:(Item & {qty:number;notes:string})[];totals:Money;settings:Settings};
+export type Order={id:string;reference:string;key:string;created:string;state:'paid'|'cancelled';reason?:string;amendedAt?:string;amendReason?:string;adminSale?:boolean;type:Checkout['type'];token:string;dailyToken?:number;payment:Checkout['payment'];payments?:PaymentSplit[];tendered:number;change:number;lines:(Item & {qty:number;notes:string})[];totals:Money;settings:Settings};
 export type Job={id:string;orderId:string;kind:'counter'|'kitchen';state:'queued'|'submitting'|'submitted'|'failed'|'unknown'|'preview';printer:string;copy:boolean;reason:string;attempts:{at:string;outcome:string}[]};
 export type Role='admin'|'cashier';
 export type StaffUser={username:string;role:Role;active:boolean};
 export const expenseSchema=z.object({id:z.string().min(1),date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/,'Use YYYY-MM-DD'),amount:z.number().int().min(1).max(100000000),category:z.string().trim().min(1).max(40),note:z.string().trim().max(200).optional()});
 export type Expense=z.infer<typeof expenseSchema>;
+export const expensePrintInputSchema=z.object({
+ periodLabel:z.string().trim().min(1).max(80),
+ expenses:z.array(z.object({category:z.string().max(40),note:z.string().max(200).optional(),amount:z.number().int().min(0).max(100000000),date:z.string().max(40)})).max(500),
+ sales:z.number().int().min(0).max(100000000),
+ expenseTotal:z.number().int().min(0).max(100000000),
+ net:z.number().int().min(-100000000).max(100000000),
+ printedAt:z.string().max(40).optional()
+});
+export type ExpensePrintInput=z.infer<typeof expensePrintInputSchema>;
 export const desktopStatusSchema=z.object({hostname:z.string().max(120),printers:z.array(z.string().max(200)).max(50),lastSeen:z.string().max(60),appVersion:z.string().max(40).optional()});
 export type DesktopStatus=z.infer<typeof desktopStatusSchema>;
 export type State={version:1;catalogVersion?:string;items:Item[];categories:string[];orders:Order[];jobs:Job[];settings:Settings;sequence:number;expenses:Expense[];audit:{at:string;actor:string;action:string;record:string;reason:string}[];desktopStatus?:DesktopStatus};
 export type Session={role:Role;username:string};
 export const money=(paise:number)=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:paise%100?2:0}).format(paise/100);
-export function calculate(lines:{price:number;qty:number}[],discount:number,taxRate:number,rounding:Settings['rounding']):Money {
+export function calculate(lines:{price:number;qty:number}[],discount:number,taxRate:number,rounding:Settings['rounding'],taxMode:TaxMode='exclusive'):Money {
  if(!Number.isSafeInteger(discount)||discount<0||!Number.isFinite(taxRate)||taxRate<0||taxRate>100)throw Error('Invalid discount or tax');
  for(const l of lines)if(!Number.isSafeInteger(l.price)||l.price<0||!Number.isInteger(l.qty)||l.qty<1||l.qty>999)throw Error('Invalid price or quantity');
- const subtotal=lines.reduce((s,l)=>s+l.price*l.qty,0);if(!Number.isSafeInteger(subtotal)||discount>subtotal)throw Error('Discount exceeds subtotal');
- const tax=Math.round((subtotal-discount)*taxRate/100),raw=subtotal-discount+tax,total=rounding==='rupee'?Math.round(raw/100)*100:raw;
- return {subtotal,discount,tax,rounding:total-raw,total};
+ const gross=lines.reduce((s,l)=>s+l.price*l.qty,0);if(!Number.isSafeInteger(gross)||discount>gross)throw Error('Discount exceeds subtotal');
+ const effectiveRate=taxMode==='none'?0:taxRate;
+ if(taxMode==='inclusive'&&effectiveRate>0){
+  const netGross=gross-discount;
+  const tax=Math.round(netGross*effectiveRate/100);
+  const subtotal=gross-tax;
+  const total=rounding==='rupee'?Math.round(netGross/100)*100:netGross;
+  return {subtotal,discount,tax,rounding:total-netGross,total};
+ }
+ const tax=Math.round((gross-discount)*effectiveRate/100),raw=gross-discount+tax,total=rounding==='rupee'?Math.round(raw/100)*100:raw;
+ return {subtotal:gross,discount,tax,rounding:total-raw,total};
 }
 type ChoiceGroup={name:string;values:string[]};
 type ServedLine={description?:string;notes?:string;options?:ChoiceGroup[]};
@@ -69,8 +99,10 @@ export function parseLineChoices(notes:string,options?:ChoiceGroup[]){
  }
  return {choices,note:rest.replace(/^[;·\s]+|[;·\s]+$/g,'').trim()};
 }
+const ALTERNATIVE_SPLIT=/\s*(?:\(or\)|\/|\bor\b)\s*/i;
+function hasAlternative(value:string){return ALTERNATIVE_SPLIT.test(value);}
 function formatChosenPart(body:string,pick:string){
- const sides=body.split(/\s*\(or\)\s*/i).map(side=>side.trim());
+ const sides=body.split(ALTERNATIVE_SPLIT).map(side=>side.trim());
  if(sides.length!==2)return pick;
  const [left,right]=sides;
  const leftHit=namesMatch(pick,left),rightHit=namesMatch(pick,right);
@@ -84,20 +116,33 @@ function formatChosenPart(body:string,pick:string){
  return pick;
 }
 function optionFitsPart(body:string,option:ChoiceGroup){
- const sides=body.split(/\s*\(or\)\s*/i).map(side=>side.trim());
+ const sides=body.split(ALTERNATIVE_SPLIT).map(side=>side.trim());
  if(sides.length!==2)return false;
  return option.values.some(value=>sides.some(side=>namesMatch(value,side)));
+}
+export function displayLineName(line:{name:string;notes?:string;options?:ChoiceGroup[]}){
+ if(!hasAlternative(line.name)||!line.options?.length)return line.name;
+ const {choices}=parseLineChoices(line.notes||'',line.options);
+ for(const option of line.options){
+  const pick=choices[option.name];
+  if(pick&&optionFitsPart(line.name,option))return formatChosenPart(line.name,pick);
+ }
+ return line.name;
+}
+export function displayLineNotes(line:{notes?:string;options?:ChoiceGroup[]}){
+ const {choices,note}=parseLineChoices(line.notes||'',line.options);
+ return [...Object.values(choices),note].filter(Boolean).join(' · ');
 }
 export function servedContents(line:ServedLine){
  const description=(line.description||'').trim(),{choices,note}=parseLineChoices(line.notes||'',line.options);
  const options=line.options||[];
  if(!description)return {contents:Object.values(choices),note};
- if(!/\(or\)/i.test(description)||!options.length||!Object.keys(choices).length)return {contents:[description],note:Object.keys(choices).length?note:line.notes||''};
+ if(!hasAlternative(description)||!options.length||!Object.keys(choices).length)return {contents:[description],note:Object.keys(choices).length?note:line.notes||''};
  const unused=options.map(option=>({...option,pick:choices[option.name],used:false}));
  const contents:string[]=[];
  for(const part of description.split(/\s*\+\s*/).map(piece=>piece.trim()).filter(Boolean)){
   const qty=part.match(/\s*\((\d+)\)\s*$/),body=(qty?part.slice(0,qty.index):part).trim();
-  if(!/\(or\)/i.test(body)){contents.push(part);continue;}
+  if(!hasAlternative(body)){contents.push(part);continue;}
   const matching=unused.filter(option=>!option.used&&option.pick&&optionFitsPart(body,option));
   if(!matching.length){contents.push(part);continue;}
   matching.forEach(option=>{option.used=true;});
@@ -108,8 +153,20 @@ export function servedContents(line:ServedLine){
  }
  return {contents,note};
 }
-export function kitchenTicket(order:Order){return {reference:order.reference,created:order.created,type:order.type,token:order.token,items:order.lines.map(l=>{const served=servedContents(l);return {name:l.name,qty:l.qty,contents:served.contents.join(', '),notes:served.note};})};}
-export function report(orders:Order[]){const paid=orders.filter(o=>o.state==='paid');return {sales:paid.reduce((s,o)=>s+o.totals.total,0),count:paid.length,cancelled:orders.filter(o=>o.state==='cancelled').reduce((s,o)=>s+o.totals.total,0),payments:['Cash','UPI','Card','Online App'].map(method=>({method,total:paid.filter(o=>o.payment===method).reduce((s,o)=>s+o.totals.total,0)})),items:paid.flatMap(o=>o.lines).reduce<Record<string,number>>((r,l)=>{r[l.name]=(r[l.name]||0)+l.qty;return r;},{})};}
+export function kitchenTicket(order:Order){return {reference:order.reference,created:order.created,type:order.type,token:order.token,items:order.lines.map(l=>{const served=servedContents(l);return {name:displayLineName(l),qty:l.qty,contents:served.contents.join(', '),notes:served.note};})};}
+export function orderPayments(order:Pick<Order,'payment'|'payments'|'totals'>):PaymentSplit[]{
+ if(order.payments?.length)return order.payments;
+ if(order.payment==='Split')return [];
+ return [{method:order.payment,amount:order.totals.total}];
+}
+export function orderMatchesPayment(order:Pick<Order,'payment'|'payments'>,method:string){
+ return method==='all'||order.payment===method||(order.payments?.some(p=>p.method===method)??false);
+}
+export function formatOrderPayment(order:Pick<Order,'payment'|'payments'>){
+ if(order.payment==='Split'&&order.payments?.length)return order.payments.map(p=>`${p.method} ${money(p.amount)}`).join(' + ');
+ return order.payment;
+}
+export function report(orders:Order[]){const paid=orders.filter(o=>o.state==='paid');return {sales:paid.reduce((s,o)=>s+o.totals.total,0),count:paid.length,cancelled:orders.filter(o=>o.state==='cancelled').reduce((s,o)=>s+o.totals.total,0),payments:PAYMENT_METHODS.map(method=>({method,total:paid.reduce((sum,o)=>sum+orderPayments(o).filter(p=>p.method===method).reduce((s,p)=>s+p.amount,0),0)})),items:paid.flatMap(o=>o.lines).reduce<Record<string,number>>((r,l)=>{r[l.name]=(r[l.name]||0)+l.qty;return r;},{})};}
 export function csvCell(value:unknown){let s=String(value);if(/^[\s]*[=+@\-\t\r]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
 export function localDate(value:string){const d=new Date(value);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
 export function localMonth(value:string){return localDate(value).slice(0,7);}

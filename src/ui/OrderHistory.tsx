@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {Download,ReceiptText,Search} from 'lucide-react';
-import {csvCell,formatBillNumber,inCashierBusinessDay,localDate,money,type Job,type Order} from '../domain/model';
+import {csvCell,displayLineName,displayLineNotes,formatBillNumber,formatOrderPayment,inCashierBusinessDay,localDate,money,orderMatchesPayment,type Job,type Order} from '../domain/model';
 
 type Props={orders:Order[];jobs:Job[];admin:boolean;query:string;setQuery:(value:string)=>void;view:(order:Order)=>void;cancel:(order:Order)=>void;amend:(order:Order)=>void};
 const printLabels:Record<Job['state'],string>={queued:'Queued',submitting:'Sending',submitted:'Submitted',failed:'Failed',unknown:'Check printer',preview:'Demo preview'};
@@ -16,7 +16,7 @@ export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend
  const filtered=scoped.filter(o=>{
   const day=localDate(o.created),text=query.trim().toLowerCase();
   const bill=formatBillNumber(o.reference).toLowerCase();
-  return !invalidRange&&(!text||o.reference.toLowerCase().includes(text)||bill.includes(text)||o.token.toLowerCase().includes(text)||String(o.dailyToken||'').includes(text))&&(admin?(!from||day>=from)&&(!to||day<=to):true)&&(status==='all'||o.state===status)&&(payment==='all'||o.payment===payment)&&(type==='all'||o.type===type);
+  return !invalidRange&&(!text||o.reference.toLowerCase().includes(text)||bill.includes(text)||o.token.toLowerCase().includes(text)||String(o.dailyToken||'').includes(text))&&(admin?(!from||day>=from)&&(!to||day<=to):true)&&(status==='all'||o.state===status)&&orderMatchesPayment(o,payment)&&(type==='all'||o.type===type);
  }).sort((a,b)=>sort==='oldest'?a.created.localeCompare(b.created):sort==='total-high'?b.totals.total-a.totals.total:b.created.localeCompare(a.created));
  const pageCount=Math.max(1,Math.ceil(filtered.length/20));
  const page=paging.key===filterKey?Math.min(paging.page,pageCount):1;
@@ -34,7 +34,7 @@ export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend
   setDatesOpen(false);
  }
  function exportOrders(){
-  const rows=[['Invoice','Date and time','Order type','Table or token','Daily token','Payment','Status','Total INR','Cancellation reason'],...filtered.map(o=>[formatBillNumber(o.reference),orderDate(o.created),o.type,o.token,o.dailyToken??'',o.payment,o.state,(o.totals.total/100).toFixed(2),o.reason||''])];
+  const rows=[['Invoice','Date and time','Order type','Table or token','Daily token','Payment','Status','Total INR','Cancellation reason'],...filtered.map(o=>[formatBillNumber(o.reference),orderDate(o.created),o.type,o.token,o.dailyToken??'',formatOrderPayment(o),o.state,(o.totals.total/100).toFixed(2),o.reason||''])];
   const blob=new Blob(['\uFEFF'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
   const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`orders-${localDate(new Date().toISOString())}.csv`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  }
@@ -52,7 +52,7 @@ export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend
   <div className="orders-hero">
    <div className="orders-hero-top">
     <h1>Orders</h1>
-    <span className="orders-paid-pill" aria-label="Paid total">{money(total)} · {paid.length} paid</span>
+    <span className="orders-paid-pill" aria-label={admin?'Paid total':'Paid orders'}>{admin?`${money(total)} · `:''}{paid.length} paid</span>
     {!admin&&<span className="orders-shift">Shift 12 PM–2 AM</span>}
     {admin&&<button type="button" className="orders-export" disabled={!filtered.length} onClick={exportOrders}><Download size={18}/>Export</button>}
    </div>
@@ -96,14 +96,14 @@ export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend
       <div className="order-ticket-meta">
        <span>{o.type}</span>
        <span>{place(o)}</span>
-       <span>{o.payment}</span>
+       <span>{formatOrderPayment(o)}</span>
        {cancelled&&<span className="order-ticket-state">Cancelled</span>}
       </div>
       <div className="order-ticket-total">{money(o.totals.total)}</div>
      </button>
      <div className="order-ticket-actions">
       <button type="button" className="primary" onClick={()=>view(o)}>Bill</button>
-      {admin&&o.state==='paid'&&<>
+      {o.state==='paid'&&<>
        <button type="button" onClick={()=>amend(o)}>Edit</button>
        <button type="button" className="danger" onClick={()=>cancel(o)}>Cancel</button>
       </>}
@@ -112,13 +112,14 @@ export function OrderHistory({orders,jobs,admin,query,setQuery,view,cancel,amend
       <div className="order-ticket-items">
        <h2>Items</h2>
        <p className="order-ticket-when">{orderDate(o.created)}</p>
-       {o.lines.map((line,index)=><div className="order-ticket-line" key={index}><div><b>{line.qty} × {line.name}</b>{line.notes&&<small>{line.notes}</small>}</div><strong>{money(line.price*line.qty)}</strong></div>)}
+       {o.lines.map((line,index)=>{const notes=displayLineNotes(line);return <div className="order-ticket-line" key={index}><div><b>{line.qty} × {displayLineName(line)}</b>{notes&&<small>{notes}</small>}</div><strong>{money(line.price*line.qty)}</strong></div>;})}
        {o.amendReason&&<p className="history-amend"><b>Corrected</b><br/>{o.amendReason}</p>}
        <p className="order-ticket-print">Print · ×{print.count} · {print.job?printLabels[print.job.state]:'No job'}</p>
       </div>
       <div className="order-ticket-totals">
        {[['Subtotal',o.totals.subtotal],['Discount',-o.totals.discount],['Tax',o.totals.tax],['Rounding',o.totals.rounding],['Total',o.totals.total]].map(([label,amount])=><div key={label}><span>{label}</span><strong>{money(Number(amount))}</strong></div>)}
-       {o.payment==='Cash'&&<><div><span>Cash received</span><strong>{money(o.tendered)}</strong></div><div><span>Change</span><strong>{money(o.change)}</strong></div></>}
+       {o.payment==='Split'&&o.payments?.map(p=><div key={p.method}><span>Paid ({p.method})</span><strong>{money(p.amount)}</strong></div>)}
+       {(o.payment==='Cash'||o.payments?.some(p=>p.method==='Cash'))&&<><div><span>Cash received</span><strong>{money(o.tendered)}</strong></div><div><span>Change</span><strong>{money(o.change)}</strong></div></>}
        {o.reason&&<p className="history-cancellation"><b>Cancellation reason</b><br/>{o.reason}</p>}
       </div>
      </div>}

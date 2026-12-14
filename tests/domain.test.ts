@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {billDayKey,billHistoryByDay,billRangeLabel,formatBillNumber,calculate,kitchenTicket,csvCell,report,localDate,localMonth,nextDailyToken,dailyTokenTaken,tokenHistoryByDay,monthlyOrderTotals,monthlyPnL,dailyPnL,servedContents,cashierBusinessDayBounds,inCashierBusinessDay,padBillSequence} from '../src/domain/model';
+import {billDayKey,billHistoryByDay,billRangeLabel,displayLineName,displayLineNotes,formatBillNumber,formatOrderPayment,orderMatchesPayment,calculate,kitchenTicket,csvCell,report,localDate,localMonth,nextDailyToken,dailyTokenTaken,tokenHistoryByDay,monthlyOrderTotals,monthlyPnL,dailyPnL,servedContents,cashierBusinessDayBounds,inCashierBusinessDay,padBillSequence,resolveTaxMode} from '../src/domain/model';
 import {initialState} from '../src/domain/seed';
 import {checkout,cancel,amendOrder,saveItem,saveSettings,saveExpense,deleteExpense,preparePrint} from '../src/application/engine';
 import {expenseBillHtml,receiptHtml} from '../src/domain/receipt';
@@ -21,7 +21,7 @@ describe('billing rules',()=>{
   expect(takeawayHtml).toContain('THE CHEF WARRIORS');
   expect(takeawayHtml).toContain(`ORDER NO : ${formatBillNumber(takeaway.reference)}`);
   expect(takeawayHtml).toContain('ORDER NO : CW-0001');
-  expect(takeawayHtml).toContain('TAKEAWAY');
+  expect(takeawayHtml).toContain('TAKEAWAY · TOKEN 1');
   expect(takeawayHtml).toContain('>ITEM<');
   expect(takeawayHtml).toContain('>QTY<');
   expect(takeawayHtml).toContain('class="qty">2<');
@@ -96,7 +96,7 @@ describe('billing rules',()=>{
   expect(html58).toContain('width:23%');
  });
  it('excludes cancellations and reconciles payments',()=>{const s=initialState();const a=checkout(s,admin,input(),true);checkout(s,admin,{...input(),payment:'UPI'},true);cancel(s,admin,a.id,'Customer changed mind');const r=report(s.orders);expect(r.sales).toBe(12000);expect(r.cancelled).toBe(12000);expect(r.payments.reduce((sum,p)=>sum+p.total,0)).toBe(r.sales);});
- it('enforces service permissions and required reasons',()=>{const s=initialState(),o=checkout(s,cashier,input(),true);expect(()=>cancel(s,cashier,o.id,'Reason')).toThrow();expect(()=>cancel(s,admin,o.id,'')).toThrow();expect(()=>saveItem(s,cashier,s.items[0])).toThrow();expect(()=>saveSettings(s,cashier,s.settings)).toThrow();});
+ it('enforces service permissions and required reasons',()=>{const s=initialState(),o=checkout(s,cashier,input(),true);expect(()=>cancel(s,cashier,o.id,'')).toThrow();expect(()=>cancel(s,admin,o.id,'')).toThrow();expect(()=>saveItem(s,cashier,s.items[0])).toThrow();expect(()=>saveSettings(s,cashier,s.settings)).toThrow();cancel(s,cashier,o.id,'Customer changed mind');expect(o.state).toBe('cancelled');expect(s.audit.at(-1)).toMatchObject({actor:cashier.username,action:'cancel',record:o.id,reason:'Customer changed mind'});});
  it('allows cashiers to add products but not edit existing ones',()=>{
   const s=initialState(),added={id:crypto.randomUUID(),name:'Cashier Special',category:s.categories[0],price:9900,available:true,image:5};
   saveItem(s,cashier,added);
@@ -113,6 +113,8 @@ describe('billing rules',()=>{
   expect(o.reference).toBe(todayBill(1));expect(o.totals.total).toBe(54000);
   expect(served.contents).toEqual(['Half Grill (1)','Fried Chicken Shawarma (1)','Fried Chicken Burger (1)','Fried Chicken Sandwich (1)','Noodles (1)']);
   expect(html).toContain('Half Grill (1)');expect(html).toContain('Fried Chicken Shawarma (1)');expect(html).toContain('Noodles (1)');
+  expect(html).toContain('thead{display:table-row-group}');
+  expect(html).not.toContain('<br><small>');
   expect(html).not.toContain('(or)');expect(html).not.toContain('Grill or BBQ:');expect(html).not.toContain('BBQ (1)');
   const kot=kitchenTicket(o);expect(kot.items[0].contents).toContain('Half Grill (1)');expect(kot.items[0].contents).not.toContain('(or)');
  });
@@ -152,10 +154,17 @@ describe('billing rules',()=>{
   expect(corrected.totals.total).toBe(6000);
   expect(corrected.amendedAt).toBeTruthy();
   expect(s.jobs.length).toBe(beforeJobs+2);
-  expect(()=>amendOrder(s,cashier,{id:order.id,reason:'No',lines:[{keepIndex:0,qty:1}]},true)).toThrow(/Administrator/);
-  cancel(s,admin,order.id,'Customer left');
+  const cashierEdited=amendOrder(s,cashier,{id:order.id,reason:'Cashier fixed qty back to 2',lines:[{keepIndex:0,qty:2}]},true);
+  expect(cashierEdited.reference).toBe(order.reference);
+  expect(cashierEdited.lines[0].qty).toBe(2);
+  expect(cashierEdited.totals.total).toBe(12000);
+  expect(s.jobs.length).toBe(beforeJobs+4);
+  expect(s.audit.at(-1)).toMatchObject({actor:cashier.username,action:'amend',record:order.id,reason:'Cashier fixed qty back to 2'});
+  cancel(s,cashier,order.id,'Customer left');
   expect(order.state).toBe('cancelled');
+  expect(s.audit.at(-1)).toMatchObject({actor:cashier.username,action:'cancel',record:order.id,reason:'Customer left'});
   expect(()=>amendOrder(s,admin,{id:order.id,reason:'Too late',lines:[{keepIndex:0,qty:1}]},true)).toThrow(/paid bill/);
+  expect(()=>amendOrder(s,cashier,{id:order.id,reason:'Too late',lines:[{keepIndex:0,qty:1}]},true)).toThrow(/paid bill/);
  });
  it('amends a paid bill by replacing an item and changing payment',()=>{
   const s=initialState();
@@ -232,5 +241,110 @@ describe('billing rules',()=>{
   saveExpense(s,admin,expense);
   expect(dailyPnL(s.orders,s.expenses,day)).toEqual({day,sales:12000,expenses:2000,net:10000});
   expect(dailyPnL(s.orders,s.expenses,'2000-01-01')).toEqual({day:'2000-01-01',sales:0,expenses:0,net:0});
+ });
+ it('supports split payments (e.g. Cash + UPI) across checkout, amend, filters and sales report',()=>{
+  const s=initialState();
+  const item=s.items.find(i=>i.price===10000)!;
+  const splitOrder=checkout(s,cashier,{
+   key:crypto.randomUUID(),
+   lines:[{id:item.id,qty:10,notes:''}],
+   discount:0,
+   type:'Dine-in',
+   token:'T1',
+   payment:'Split',
+   payments:[{method:'Cash',amount:50000},{method:'UPI',amount:50000}],
+   tendered:60000
+  },true);
+  expect(splitOrder.payment).toBe('Split');
+  expect(splitOrder.payments).toEqual([{method:'Cash',amount:50000},{method:'UPI',amount:50000}]);
+  expect(splitOrder.tendered).toBe(60000);
+  expect(splitOrder.change).toBe(10000);
+  expect(formatOrderPayment(splitOrder)).toBe('Cash ₹500 + UPI ₹500');
+  expect(orderMatchesPayment(splitOrder,'Cash')).toBe(true);
+  expect(orderMatchesPayment(splitOrder,'UPI')).toBe(true);
+  expect(orderMatchesPayment(splitOrder,'Card')).toBe(false);
+
+  const r=report(s.orders);
+  expect(r.sales).toBe(100000);
+  expect(r.payments.find(p=>p.method==='Cash')?.total).toBe(50000);
+  expect(r.payments.find(p=>p.method==='UPI')?.total).toBe(50000);
+  expect(r.payments.reduce((sum,p)=>sum+p.total,0)).toBe(r.sales);
+
+  // Reject mismatched sum, duplicate methods, or underpaid cash part
+  expect(()=>checkout(s,cashier,{key:crypto.randomUUID(),lines:[{id:item.id,qty:10,notes:''}],discount:0,type:'Takeaway',token:'01',payment:'Split',payments:[{method:'Cash',amount:40000},{method:'UPI',amount:50000}],tendered:40000},true)).toThrow(/equal/);
+  expect(()=>checkout(s,cashier,{key:crypto.randomUUID(),lines:[{id:item.id,qty:10,notes:''}],discount:0,type:'Takeaway',token:'01',payment:'Split',payments:[{method:'Cash',amount:50000},{method:'Cash',amount:50000}],tendered:50000},true)).toThrow(/only once/);
+  expect(()=>checkout(s,cashier,{key:crypto.randomUUID(),lines:[{id:item.id,qty:10,notes:''}],discount:0,type:'Takeaway',token:'01',payment:'Split',payments:[{method:'Cash',amount:50000},{method:'UPI',amount:50000}],tendered:20000},true)).toThrow(/Cash split/);
+
+  // Amend split -> single payment clears split breakdown
+  const single=amendOrder(s,cashier,{id:splitOrder.id,reason:'Customer paid full by UPI',payment:'UPI',lines:[{keepIndex:0,qty:10}]},true);
+  expect(single.payment).toBe('UPI');
+  expect(single.payments).toBeUndefined();
+  expect(report(s.orders).payments.find(p=>p.method==='UPI')?.total).toBe(100000);
+ });
+ it('prints only the selected option on receipts, KOT, and order details without (or) or option labels',()=>{
+  const s=initialState();
+  const fullGrill=s.items.find(i=>i.name==='Full Grill (or) BBQ')!;
+  const halfGrill=s.items.find(i=>i.name==='Half Grill (or) BBQ')!;
+  const students=s.items.find(i=>i.name==='Students Combo')!;
+  const o=checkout(s,cashier,{
+   key:crypto.randomUUID(),
+   lines:[
+    {id:fullGrill.id,qty:1,notes:'',choices:{'Grill or BBQ':'Grill'}},
+    {id:halfGrill.id,qty:1,notes:'',choices:{'Grill or BBQ':'BBQ'}},
+    {id:students.id,qty:1,notes:'Less spicy',choices:{'Mini rice or noodles':'Mini Rice'}}
+   ],
+   discount:0,
+   type:'Takeaway',
+   token:'01',
+   payment:'Cash',
+   tendered:100000
+  },true);
+
+  expect(displayLineName(o.lines[0])).toBe('Full Grill');
+  expect(displayLineName(o.lines[1])).toBe('Half BBQ');
+  expect(displayLineNotes(o.lines[2])).toBe('Mini Rice · Less spicy');
+
+  const billHtml=receiptHtml(o,'counter');
+  expect(billHtml).toContain('Full Grill');
+  expect(billHtml).toContain('Half BBQ');
+  expect(billHtml).toContain('Mini Fried Chicken Rice');
+  expect(billHtml).not.toContain('(or)');
+  expect(billHtml).not.toContain('Grill or BBQ:');
+  expect(billHtml).not.toContain('Mini rice or noodles:');
+
+  const kot=kitchenTicket(o);
+  expect(kot.items[0].name).toBe('Full Grill');
+  expect(kot.items[1].name).toBe('Half BBQ');
+
+  expect(servedContents({
+   description:'Fried Chicken Sandwich + Fried Chicken Rice or Noodles',
+   notes:'Rice or noodles: Rice',
+   options:[{name:'Rice or noodles',values:['Rice','Noodles']}]
+  })).toEqual({contents:['Fried Chicken Sandwich','Fried Chicken Rice'],note:''});
+ });
+ it('supports no-tax, exclusive GST, and inclusive flat-5% GST (Option B) across checkout, amend and receipts',()=>{
+  expect(calculate([{price:10000,qty:1}],0,5,'paise','none')).toEqual({subtotal:10000,discount:0,tax:0,rounding:0,total:10000});
+  expect(calculate([{price:10000,qty:1}],0,5,'paise','exclusive')).toEqual({subtotal:10000,discount:0,tax:500,rounding:0,total:10500});
+  expect(calculate([{price:10000,qty:1}],0,5,'paise','inclusive')).toEqual({subtotal:9500,discount:0,tax:500,rounding:0,total:10000});
+  expect(calculate([{price:10000,qty:1}],2000,5,'paise','inclusive')).toEqual({subtotal:9600,discount:2000,tax:400,rounding:0,total:8000});
+  expect(resolveTaxMode({taxRate:0})).toBe('none');
+  expect(resolveTaxMode({taxRate:5})).toBe('exclusive');
+  expect(resolveTaxMode({taxRate:5,taxMode:'inclusive'})).toBe('inclusive');
+
+  const s=initialState();
+  saveSettings(s,admin,{...s.settings,taxRate:5,taxMode:'inclusive'});
+  const item=s.items.find(i=>i.price===10000)!;
+  const order=checkout(s,cashier,{key:crypto.randomUUID(),lines:[{id:item.id,qty:1,notes:''}],discount:0,type:'Takeaway',token:'01',payment:'Cash',tendered:10000},true);
+  expect(order.totals).toEqual({subtotal:9500,discount:0,tax:500,rounding:0,total:10000});
+  const html=receiptHtml(order,'counter');
+  expect(html).toContain('Tax (5%)');
+  expect(html).toContain('₹95');
+  expect(html).toContain('₹5');
+  expect(html).toContain('₹100');
+
+  // Historical inclusive bill stays inclusive when shop settings change later
+  saveSettings(s,admin,{...s.settings,taxRate:5,taxMode:'exclusive'});
+  const amended=amendOrder(s,cashier,{id:order.id,reason:'Updated qty to 2',lines:[{keepIndex:0,qty:2}]},true);
+  expect(amended.totals).toEqual({subtotal:19000,discount:0,tax:1000,rounding:0,total:20000});
  });
 });

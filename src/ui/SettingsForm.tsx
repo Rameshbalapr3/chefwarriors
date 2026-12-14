@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {Printer,RotateCcw,Save} from 'lucide-react';
-import type {DesktopStatus,Settings} from '../domain/model';
+import {resolveTaxMode,type DesktopStatus,type Settings,type TaxMode} from '../domain/model';
 import {ResponsiveSelect} from './ResponsiveSelect';
 
 export function SettingsForm({settings,cloud=false,desktopStatus,onSave,printers,test}:{settings:Settings;cloud?:boolean;desktopStatus?:DesktopStatus;onSave:(value:Settings)=>Promise<void>;printers:()=>Promise<string[]>;test:(kind:'counter'|'kitchen')=>Promise<string>}){
@@ -12,6 +12,23 @@ export function SettingsForm({settings,cloud=false,desktopStatus,onSave,printers
  useEffect(()=>{if(!dirty&&JSON.stringify(settings)!==JSON.stringify(saved)){setDraft(settings);setSaved(settings);}},[settings,dirty,saved]);
  useEffect(()=>{if(cloud)return;let active=true;void initialPrinters.current().then(list=>{if(active)setDevices(list);}).catch(e=>{if(active)setError(String(e));});return()=>{active=false;};},[cloud]);
  function change<K extends keyof Settings>(key:K,value:Settings[K]){setDraft(current=>({...current,[key]:value}));setMessage('');}
+ const taxMode=resolveTaxMode(draft);
+ function changeTaxMode(nextMode:TaxMode){
+  setDraft(current=>({...current,taxMode:nextMode,taxRate:nextMode==='none'?0:(current.taxRate>0?current.taxRate:5)}));
+  setMessage('');
+ }
+ function changeTaxRate(value:number){
+  const rate=Number.isFinite(value)?value:0;
+  setDraft(current=>({...current,taxRate:rate,taxMode:rate<=0?'none':(current.taxMode==='inclusive'?'inclusive':'exclusive')}));
+  setMessage('');
+ }
+ const taxExampleRate=taxMode==='none'?0:draft.taxRate;
+ const taxExampleTax=Math.round(10000*taxExampleRate/100)/100;
+ const taxExampleHint=taxMode==='none'
+  ?'No tax: ₹100 item → Total ₹100'
+  :taxMode==='inclusive'
+   ?`Inclusive (${taxExampleRate}%): ₹100 item → Subtotal ₹${(100-taxExampleTax).toFixed(taxExampleTax%1?2:0)} + GST ₹${taxExampleTax.toFixed(taxExampleTax%1?2:0)} → Total ₹100`
+   :`Exclusive (${taxExampleRate}%): ₹100 item + GST ₹${taxExampleTax.toFixed(taxExampleTax%1?2:0)} → Total ₹${(100+taxExampleTax).toFixed(taxExampleTax%1?2:0)}`;
  async function run(name:string,action:()=>Promise<string>){if(lock.current)return;lock.current=true;setBusy(name);setError('');setMessage('');try{setMessage(await action());}catch(e){setError(e instanceof Error?e.message:'Operation failed');}finally{lock.current=false;setBusy('');}}
 
  return <form className="settings-pos" onSubmit={e=>{e.preventDefault();void run('save',async()=>{await onSave(draft);setSaved({...draft});return 'Settings saved.';});}}>
@@ -24,8 +41,10 @@ export function SettingsForm({settings,cloud=false,desktopStatus,onSave,printers
      <label>GSTIN (optional)<input value={draft.gstin||''} maxLength={30} placeholder="Printed on bills when set" onChange={e=>change('gstin',e.target.value)}/></label>
      <label className="settings-span">Address<textarea value={draft.address} maxLength={200} rows={2} onChange={e=>change('address',e.target.value)}/></label>
      <label>Paper width<ResponsiveSelect value={draft.width} onChange={value=>change('width',value as Settings['width'])} options={[{value:'80',label:'80 mm (3-inch)'},{value:'58',label:'58 mm (2-inch)'}]}/></label>
-     <label>Tax %<input type="number" value={draft.taxRate} min="0" max="100" step="0.01" required onChange={e=>change('taxRate',Number(e.target.value))}/></label>
+     <label>Tax mode<ResponsiveSelect value={taxMode} onChange={value=>changeTaxMode(value as TaxMode)} options={[{value:'none',label:'No tax (0%)'},{value:'exclusive',label:'Exclusive GST (add on top)'},{value:'inclusive',label:'Inclusive GST (included in price)'}]}/></label>
+     <label>Tax %<input type="number" value={taxMode==='none'?0:draft.taxRate} min="0" max="100" step="0.01" required onChange={e=>changeTaxRate(Number(e.target.value))}/></label>
      <label>Rounding<ResponsiveSelect value={draft.rounding} onChange={value=>change('rounding',value as Settings['rounding'])} options={[{value:'paise',label:'Nearest paise'},{value:'rupee',label:'Nearest rupee'}]}/></label>
+     <p className="settings-note settings-span">{taxExampleHint}</p>
      <label className="checkbox settings-span"><input type="checkbox" checked={!!draft.enableKOT} onChange={e=>change('enableKOT',e.target.checked)}/>Print Kitchen Ticket (KOT) automatically on new bills</label>
     </div>
    </section>

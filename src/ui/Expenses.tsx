@@ -25,9 +25,10 @@ type Props={
  settings:Settings;
  onSave:(expense:Expense)=>Promise<void>;
  onDelete:(id:string)=>Promise<void>;
+ onPrinted?:(detail:string)=>void;
 };
 
-export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
+export function Expenses({orders,expenses,settings,onSave,onDelete,onPrinted}:Props){
  const [period,setPeriod]=useState<'day'|'month'>('day');
  const [day,setDay]=useState(today);
  const [month,setMonth]=useState(thisMonth);
@@ -136,10 +137,15 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
   const doc=frame.contentDocument;
   if(!doc){frame.remove();setError('Could not open print preview.');return;}
   doc.open();doc.write(html);doc.close();
+  let cleaned=false;
+  const cleanup=()=>{if(cleaned)return;cleaned=true;frame.remove();};
   const run=()=>{
-   try{frame.contentWindow?.focus();frame.contentWindow?.print();}
-   catch{setError('Print dialog could not open.');}
-   finally{setTimeout(()=>frame.remove(),800);}
+   try{
+    frame.contentWindow?.addEventListener('afterprint',cleanup,{once:true});
+    frame.contentWindow?.focus();
+    frame.contentWindow?.print();
+   }catch{setError('Print dialog could not open.');cleanup();}
+   finally{setTimeout(cleanup,60000);}
   };
   if(frame.contentDocument?.readyState==='complete')setTimeout(run,50);
   else frame.onload=run;
@@ -156,14 +162,15 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
    net:pnl.net
   };
   const html=expenseBillHtml({settings,...payload});
-  /* Desktop/local POS: silent print on the bill printer at 58/80mm. Browser-only cloud: dialog fallback. */
+  /* Desktop/local POS or Cloud Web with online Shop PC: silent thermal print. Offline browser: dialog fallback. */
   setBusy(true);
   try{
-   await unwrap(api.printExpenseBill(payload));
+   const detail=await unwrap(api.printExpenseBill(payload));
+   onPrinted?.(detail||'Expense bill sent to printer.');
   }catch(e){
    const message=e instanceof Error?e.message:'Expense bill could not print.';
-   /* Cloud / no desktop printer service: browser dialog with thermal CSS. Keep real printer errors visible. */
-   if(/Printers are available only on the desktop|Unknown POS action|Cannot reach the cloud|Cannot reach the local POS/i.test(message))browserBillFallback(html);
+   /* Offline / no desktop printer service: browser dialog with thermal CSS. Keep real printer errors visible. */
+   if(/Shop desktop POS is offline|Printers are available only on the desktop|Use the shop desktop POS|Unknown POS action|Cannot reach the cloud|Cannot reach the local POS/i.test(message))browserBillFallback(html);
    else setError(message);
   }finally{setBusy(false);}
  }
@@ -176,7 +183,7 @@ export function Expenses({orders,expenses,settings,onSave,onDelete}:Props){
      <button type="button" className={period==='day'?'selected':''} aria-pressed={period==='day'} onClick={()=>setPeriod('day')}>Day</button>
      <button type="button" className={period==='month'?'selected':''} aria-pressed={period==='month'} onClick={()=>setPeriod('month')}>Month</button>
     </div>
-    <button type="button" className="expense-print" onClick={printBill}><Printer size={20}/>Print</button>
+    <button type="button" className="expense-print" disabled={busy} onClick={printBill}><Printer size={20}/>Print</button>
    </div>
    <div className="expense-controls">
     {period==='day'

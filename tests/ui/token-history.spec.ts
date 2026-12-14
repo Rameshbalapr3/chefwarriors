@@ -1,6 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {initialState} from '../../src/domain/seed';
 import {checkout} from '../../src/application/engine';
+import {cashierBusinessDayBounds} from '../../src/domain/model';
 test('owner sales reports show daily tokens and monthly totals separately',async({page})=>{
  const state=initialState();
  const actor={role:'admin' as const,username:'test'};
@@ -35,8 +36,23 @@ test('cashier navigation shows billing, menu and orders',async({page})=>{
  await expect(page.getByRole('button',{name:'Open settings'})).toHaveCount(0);
  await expect(page.getByRole('heading',{name:'Add items to bill'})).toBeVisible();
  await page.getByRole('button',{name:'Menu / Products'}).click();
- await expect(page.getByRole('button',{name:'Add product'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Add product'})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Manage categories'})).toHaveCount(0);
+});
+test('cashier orders show Bill, Edit and Cancel for paid bills while keeping admin controls hidden',async({page})=>{
+ const state=initialState();
+ const order=checkout(state,{role:'cashier',username:'Till'},{key:'cashier-order-1',lines:[{id:state.items[0].id,qty:1,notes:''}],discount:0,type:'Takeaway',token:'01',payment:'Cash',tendered:6000},false);
+ order.created=cashierBusinessDayBounds().start.toISOString();
+ await page.setViewportSize({width:1366,height:768});
+ await page.addInitScript(state=>{window.pos={mode:'browser',authStatus:async()=>({ok:true,data:{setup:false,session:{username:'Till',role:'cashier'}}}),state:async()=>({ok:true,data:state})} as typeof window.pos;},state);
+ await page.goto('/');
+ await page.getByRole('button',{name:'Orders'}).click();
+ await expect(page.locator('.orders-paid-pill')).toHaveText('1 paid');
+ await expect(page.getByRole('button',{name:'Bill',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Edit',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Cancel',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Export'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'All dates'})).toHaveCount(0);
 });
 test('takeaway token shows the next daily number and cannot be typed',async({page})=>{
  const state=initialState();

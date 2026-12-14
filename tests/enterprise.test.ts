@@ -109,4 +109,102 @@ describe('enterprise POS capabilities',()=>{
   expect(summary.payments.find(p=>p.method==='Online App')?.total).toBe(cashOrder.totals.total+appOrder.totals.total);
   expect(summary.payments.reduce((sum,p)=>sum+p.total,0)).toBe(summary.sales);
  });
+
+ it('persists split-payment orders in SQLite across restart and reconciles report totals',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-ent-split-'));
+  let store:Store|undefined;
+  try{
+   store=new Store(join(dir,'db.sqlite'));
+   store.addUser('subair','subair@12345','admin');
+   store.addUser('cashier1','cashier-pass-123','cashier');
+   const actor=store.login('cashier1','cashier-pass-123');
+   const item=store.read().items.find(i=>i.price===10000)!;
+   const saved=store.transaction(s=>checkout(s,actor,{
+    key:crypto.randomUUID(),
+    lines:[{id:item.id,qty:10,notes:''}],
+    discount:0,
+    type:'Takeaway',
+    token:'01',
+    payment:'Split',
+    payments:[{method:'Cash',amount:50000},{method:'UPI',amount:50000}],
+    tendered:50000
+   },false));
+   store.close();
+
+   store=new Store(join(dir,'db.sqlite'));
+   const reloaded=store.read().orders.find(o=>o.id===saved.id)!;
+   expect(reloaded.payment).toBe('Split');
+   expect(reloaded.payments).toEqual([{method:'Cash',amount:50000},{method:'UPI',amount:50000}]);
+   const summary=report(store.read().orders);
+   expect(summary.payments.find(p=>p.method==='Cash')?.total).toBe(50000);
+   expect(summary.payments.find(p=>p.method==='UPI')?.total).toBe(50000);
+  }finally{
+   store?.close();
+   rmSync(dir,{recursive:true,force:true});
+  }
+ });
+
+ it('persists checkoutFast orders incrementally, preserves request_key idempotency, and survives restart',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'cw-ent-fast-'));
+  let store:Store|undefined;
+  try{
+   store=new Store(join(dir,'db.sqlite'));
+   store.addUser('subair','subair@12345','admin');
+   store.addUser('cashier1','cashier-pass-123','cashier');
+   const actor=store.login('cashier1','cashier-pass-123');
+   const item=store.read().items.find(i=>i.available&&!(i.options||[]).length)!;
+   const reqKey=crypto.randomUUID();
+
+   const first=store.checkoutFast(reqKey,s=>checkout(s,actor,{
+    key:reqKey,
+    lines:[{id:item.id,qty:2,notes:''}],
+    discount:0,
+    type:'Takeaway',
+    token:'01',
+    payment:'Cash',
+    tendered:item.price*2
+   },false));
+   expect(first.existed).toBe(false);
+   expect(first.order.reference).toMatch(/^CW-\d{8}-0001$/);
+   expect(first.jobs).toHaveLength(2);
+
+   const duplicate=store.checkoutFast(reqKey,s=>checkout(s,actor,{
+    key:reqKey,
+    lines:[{id:item.id,qty:2,notes:''}],
+    discount:0,
+    type:'Takeaway',
+    token:'01',
+    payment:'Cash',
+    tendered:item.price*2
+   },false));
+   expect(duplicate.existed).toBe(true);
+   expect(duplicate.order.id).toBe(first.order.id);
+   expect(duplicate.jobs.map(j=>j.id)).toEqual(first.jobs.map(j=>j.id));
+
+   const nextKey=crypto.randomUUID();
+   const second=store.checkoutFast(nextKey,s=>checkout(s,actor,{
+    key:nextKey,
+    lines:[{id:item.id,qty:1,notes:''}],
+    discount:0,
+    type:'Takeaway',
+    token:'02',
+    payment:'UPI',
+    tendered:item.price
+   },false));
+   expect(second.existed).toBe(false);
+   expect(second.order.reference).toMatch(/^CW-\d{8}-0002$/);
+   expect(second.order.dailyToken).toBe(2);
+
+   store.close();
+   store=new Store(join(dir,'db.sqlite'));
+   const reloaded=store.read();
+   expect(reloaded.orders.map(o=>o.reference)).toEqual([second.order.reference,first.order.reference]);
+   expect(reloaded.jobs).toHaveLength(4);
+   expect(reloaded.audit.filter(a=>a.action==='checkout')).toHaveLength(2);
+   expect(reloaded.sequence).toBe(2);
+  }finally{
+   store?.close();
+   rmSync(dir,{recursive:true,force:true});
+  }
+ });
 });

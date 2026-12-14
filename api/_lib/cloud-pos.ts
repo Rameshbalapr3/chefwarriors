@@ -1,7 +1,7 @@
 import {createHash,randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
 import * as engine from '../../src/application/engine';
-import {amendOrderSchema,checkoutSchema,desktopStatusSchema,expenseSchema,highestBillNumber,itemSchema,normalizeExpenses,settingsSchema,type DesktopStatus,type Role,type Session,type StaffUser,type State} from '../../src/domain/model';
+import {amendOrderSchema,checkoutSchema,desktopStatusSchema,expensePrintInputSchema,expenseSchema,highestBillNumber,itemSchema,normalizeExpenses,settingsSchema,type DesktopStatus,type Role,type Session,type StaffUser,type State} from '../../src/domain/model';
 import {initialState} from '../../src/domain/seed';
 import {readSupabaseEnv,sb,sbOptional,type SupabaseEnv} from './supabase';
 
@@ -440,8 +440,30 @@ export async function invokeCloudPos(method:string,args:unknown[],session:Sessio
    }
    return {result:`Test print queued for ${desktop.hostname} (${printer}). Check paper output.`,session};
   }
-  case 'printExpenseBill':
-   throw Error('Use the shop desktop POS to print expense reports.');
+  case 'printExpenseBill':{
+   const actor=admin();
+   const input=expensePrintInputSchema.parse(args[0]);
+   const desktopRows=await sbOptional<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(`${env.shopId}:desktop`)}&select=id,payload,revision,updated_at`,[]);
+   const desktopParsed=desktopStatusSchema.safeParse(desktopRows[0]?.payload);
+   const desktop=desktopParsed.success?desktopParsed.data:undefined;
+   const seenAt=desktop?.lastSeen?Date.parse(desktop.lastSeen):NaN;
+   if(!desktop||!Number.isFinite(seenAt)||Date.now()-seenAt>60_000){
+    throw Error('Shop desktop POS is offline. Open Chef Warriors POS on the shop PC and try again.');
+   }
+   const requestId=crypto.randomUUID();
+   const reqPayload={request:{id:requestId,input,requestedAt:new Date().toISOString(),requestedBy:actor.username}};
+   await sb(env,'pos_meta?on_conflict=id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({id:`${env.shopId}:expense-print`,payload:reqPayload,revision:1,updated_at:new Date().toISOString()})});
+   for(let i=0;i<4;i++){
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    const check=await sbOptional<MetaRow[]>(env,`pos_meta?id=eq.${encodeURIComponent(`${env.shopId}:expense-print`)}&select=id,payload,revision,updated_at`,[]);
+    const res=(check[0]?.payload as {result?:{id?:string;ok?:boolean;detail?:string}}|undefined)?.result;
+    if(res?.id===requestId){
+     if(!res.ok)throw Error(res.detail||'Shop desktop printer failed.');
+     return {result:res.detail||`Printed on ${desktop.hostname}`,session};
+    }
+   }
+   return {result:`Expense bill queued for ${desktop.hostname}. Check paper output.`,session};
+  }
   case 'backup':
   case 'restore':
    throw Error('Use Backup & recovery in the desktop POS for database export or restore.');

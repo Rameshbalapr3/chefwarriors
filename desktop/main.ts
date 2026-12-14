@@ -7,9 +7,9 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {startBrowserServer,type ClientContext} from './browser-server';
 import type {CloudSyncStatus,Result} from '../src/contracts/services';
 import {Store} from './database/store';
-import {dispatch,printThermalHtml} from './printing/printer';
+import {closePrintWindow,dispatch,printThermalHtml} from './printing/printer';
 import * as engine from '../src/application/engine';
-import {amendOrderSchema,checkoutSchema,expenseSchema,itemSchema,settingsSchema,type Session,type Job} from '../src/domain/model';
+import {amendOrderSchema,checkoutSchema,expensePrintInputSchema,expenseSchema,itemSchema,settingsSchema,type ExpensePrintInput,type Session,type Job} from '../src/domain/model';
 import {expenseBillHtml} from '../src/domain/receipt';
 import {loadSyncEnv,readSupabaseSyncConfig,writeSupabaseSyncConfig,type SupabaseSyncConfig} from './sync/config';
 import {createCloudSync,createNoopCloudSync,type CloudSync} from './sync/engine';
@@ -30,6 +30,16 @@ async function runThermalTestPrint(kind:'counter'|'kitchen',printerOverride?:str
  const order={id:'test',reference:'TEST PRINT — NOT AN ORDER',key:'test-print',created:new Date().toISOString(),state:'paid' as const,type:'Takeaway' as const,token:'TEST ONLY',payment:'Cash' as const,tendered:0,change:0,lines:[{...s.items[0],name:'TEST ONLY — do not prepare',qty:1,price:0,notes:'Printer alignment and wrapping check'}],totals:{subtotal:0,discount:0,tax:0,rounding:0,total:0},settings:s.settings};
  return dispatch(order,{id:'test',orderId:'test',kind,printer:targetPrinter,copy:false,reason:'Labelled printer test',state:'queued',attempts:[]});
 }
+async function executeExpensePrint(input:ExpensePrintInput,actor:Session){
+ const s=store.read();
+ if(!s.settings.counter)throw Error('Assign the bill printer in Settings before printing expenses.');
+ const html=expenseBillHtml({settings:s.settings,periodLabel:input.periodLabel,expenses:input.expenses,sales:input.sales,expenseTotal:input.expenseTotal,net:input.net,printedAt:input.printedAt});
+ const height=Math.max(140000,(input.expenses.length*14000)+160000);
+ const result=await printThermalHtml(html,s.settings.counter,s.settings.width,height);
+ store.transaction(state=>engine.audit(state,actor,'expense-print',input.periodLabel,result.detail));
+ if(result.state==='failed')throw Error(result.detail);
+ return result.detail;
+}
 function startCloudSyncWithConfig(syncConfig:SupabaseSyncConfig|null){
  cloudSync.stop();
  activeSyncConfig=syncConfig;
@@ -41,6 +51,15 @@ function startCloudSyncWithConfig(syncConfig:SupabaseSyncConfig|null){
    const result=await runThermalTestPrint(req.kind,req.printer);
    store.transaction(s=>engine.audit(s,{username:req.requestedBy||'web-admin',role:'admin'},'printer-test',req.kind,result.detail));
    return {ok:result.state==='submitted',detail:result.detail};
+  },
+  onExpensePrint:async req=>{
+   const input=expensePrintInputSchema.parse(req.input);
+   try{
+    const detail=await executeExpensePrint(input,{username:req.requestedBy||'web-admin',role:'admin'});
+    return {ok:true,detail};
+   }catch(error){
+    return {ok:false,detail:error instanceof Error?error.message:'Expense print failed.'};
+   }
   }
  });
  cloudSync.start();
@@ -122,7 +141,7 @@ function register(){const handlers:Record<string,(...args:any[])=>unknown>={
  login:(u,p,setup)=>{const username=z.string().max(40).parse(u),password=z.string().max(128).parse(p),key=username.toLowerCase();const attempt=loginAttempts.get(key);if(attempt&&Date.now()<attempt.lockedUntil)throw Error('Too many attempts. Wait one minute.');if(setup){if(store.hasUsers())throw Error('Administrator already configured');store.addUser(username,password,'admin');}try{client().session=store.login(username,password);loginAttempts.delete(key);return client().session;}catch(e){const nextCount=(attempt?.count||0)+1;if(nextCount>=5)loginAttempts.set(key,{count:0,lockedUntil:Date.now()+60000});else loginAttempts.set(key,{count:nextCount,lockedUntil:0});throw e;}},
  logout:()=>{client().session=null;},switchRole:()=>{throw Error('Demo role switching is disabled on desktop');},reset:()=>{throw Error('Desktop data cannot be reset from this interface');},
  state:()=>{const actor=auth();const s=store.read();if(actor.role==='cashier')s.audit=[];return s;},
- checkout:async raw=>{const actor=auth(),input=checkoutSchema.parse(raw);const existing=store.read().orders.find(o=>o.key===input.key);if(existing)return existing;const order=store.transaction(s=>engine.checkout(s,actor,input,false));  const jobs=store.read().jobs.filter(j=>j.orderId===order.id);
+ checkout:async raw=>{const actor=auth(),input=checkoutSchema.parse(raw);const {order,jobs,existed}=store.checkoutFast(input.key,s=>engine.checkout(s,actor,input,false));if(existed)return order;
   // Two customer bills share one printer, so they must print in order.
   const printing=(async()=>{for(const job of jobs){try{await submitPrintJob(job.id);}catch{/* keep remaining jobs */}}})();
   pendingPrints.add(printing);void printing.finally(()=>pendingPrints.delete(printing));return order;},
@@ -140,22 +159,8 @@ function register(){const handlers:Record<string,(...args:any[])=>unknown>={
  testPrinter:async raw=>{const actor=auth();engine.requireAdmin(actor);const kind=z.enum(['counter','kitchen']).parse(raw);const result=await runThermalTestPrint(kind);store.transaction(s=>engine.audit(s,actor,'printer-test',kind,result.detail));if(result.state!=='submitted')throw Error(result.detail);return result.detail;},
  printExpenseBill:async raw=>{
   const actor=auth();engine.requireAdmin(actor);
-  const input=z.object({
-   periodLabel:z.string().trim().min(1).max(80),
-   expenses:z.array(z.object({category:z.string().max(40),note:z.string().max(200).optional(),amount:z.number().int().min(0).max(100000000),date:z.string().max(40)})).max(500),
-   sales:z.number().int().min(0).max(100000000),
-   expenseTotal:z.number().int().min(0).max(100000000),
-   net:z.number().int().min(-100000000).max(100000000),
-   printedAt:z.string().max(40).optional()
-  }).parse(raw);
-  const s=store.read();
-  if(!s.settings.counter)throw Error('Assign the bill printer in Settings before printing expenses.');
-  const html=expenseBillHtml({settings:s.settings,periodLabel:input.periodLabel,expenses:input.expenses,sales:input.sales,expenseTotal:input.expenseTotal,net:input.net,printedAt:input.printedAt});
-  const height=Math.max(140000,(input.expenses.length*14000)+160000);
-  const result=await printThermalHtml(html,s.settings.counter,s.settings.width,height);
-  store.transaction(state=>engine.audit(state,actor,'expense-print',input.periodLabel,result.detail));
-  if(result.state==='failed')throw Error(result.detail);
-  return result.detail;
+  const input=expensePrintInputSchema.parse(raw);
+  return executeExpensePrint(input,actor);
  },
  addUser:(u,p,r)=>{const actor=admin(),username=z.string().parse(u),role=z.enum(['admin','cashier']).optional().parse(r)||'cashier';store.addUser(username,z.string().parse(p),role);store.transaction(s=>engine.audit(s,actor,`create-${role}`,username));},
  listUsers:()=>{admin();return store.listUsers();},
@@ -199,5 +204,5 @@ if(!app.requestSingleInstanceLock())app.quit();else {
  store.onCommitted=()=>cloudSync.notifyLocalChange();
  if(cloudSync.enabled&&process.env.POS_TEST_DATA)console.info('POS cloud sync enabled');
  if(process.env.POS_TEST_DATA)console.info('POS database opened');if(store.hasUsers()){if(process.env.POS_TEST_DATA)console.info('POS startup backup started');await store.backup(backupName('startup'));if(process.env.POS_TEST_DATA)console.info('POS startup backup completed');const files=readdirSync(join(userData,'backups')).filter(f=>f.startsWith('startup-')).sort();for(const name of files.slice(0,-10))unlinkSync(join(userData,'backups',name));} const workArea=screen.getPrimaryDisplay().workAreaSize;win=new BrowserWindow({width:Math.min(1440,workArea.width),height:Math.min(920,workArea.height),minWidth:960,minHeight:580,backgroundColor:'#09151e',autoHideMenuBar:true,webPreferences:{preload:join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});if(workArea.width<=1400||workArea.height<=820)win.maximize();win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());win.webContents.session.setPermissionRequestHandler((_w,_p,cb)=>cb(false));const invoke=register();try{mkdirSync(join(userData,'product-photos'),{recursive:true});browserServer=await startBrowserServer({root:join(__dirname,'../dist'),photoRoot:join(userData,'product-photos'),development:!app.isPackaged,port:!app.isPackaged&&process.env.POS_TEST_DATA&&process.env.POS_TEST_BROWSER_PORT?z.coerce.number().int().min(1024).max(65535).parse(process.env.POS_TEST_BROWSER_PORT):undefined,invoke});}catch(e){dialog.showErrorBox('Browser access unavailable',`Desktop billing is available, but the local browser server could not start: ${String(e)}`);}await win.loadFile(join(__dirname,'../dist/index.html'));setupAutoUpdater(win);}).catch(e=>{console.error('POS startup failed',e);dialog.showErrorBox('Cannot start Chef Warriors POS',String(e));app.quit();});
- app.on('second-instance',()=>{if(win){if(win.isMinimized())win.restore();win.focus();}});app.on('window-all-closed',()=>app.quit());app.on('before-quit',event=>{if(databaseClosed)return;if(pendingPrints.size){event.preventDefault();void Promise.allSettled([...pendingPrints]).then(()=>app.quit());return;}databaseClosed=true;cloudSync.stop();browserServer?.close();store?.close();});
+ app.on('second-instance',()=>{if(win){if(win.isMinimized())win.restore();win.focus();}});app.on('window-all-closed',()=>app.quit());app.on('before-quit',event=>{if(databaseClosed)return;if(pendingPrints.size){event.preventDefault();void Promise.allSettled([...pendingPrints]).then(()=>app.quit());return;}databaseClosed=true;closePrintWindow();cloudSync.stop();browserServer?.close();store?.close();});
 }

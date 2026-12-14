@@ -15,3 +15,19 @@ test('dashboard uses saved sales and recent-order navigation',async({page})=>{
  await page.getByRole('button',{name:'View all',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Orders',exact:true})).toBeVisible();
 });
+test('cashier dashboard hides total sales and avg order value while keeping total orders',async({page})=>{
+ const state=initialState();
+ checkout(state,{role:'cashier',username:'Till'},{key:'cashier-dash-order-1',lines:[{id:state.items[0].id,qty:1,notes:''}],discount:0,type:'Takeaway',token:'01',payment:'Cash',tendered:6000},false);
+ await page.setViewportSize({width:1366,height:768});
+ await page.addInitScript(state=>{window.pos={mode:'browser',authStatus:async()=>({ok:true,data:{setup:false,session:{username:'Till',role:'cashier'}}}),state:async()=>({ok:true,data:state})} as typeof window.pos;},state);
+ await page.goto('/');
+ const overviewSummary=page.locator('.billing-overview > summary');
+ await expect(overviewSummary).toContainText('1 order');
+ await expect(overviewSummary).not.toContainText('₹60');
+ await overviewSummary.click();
+ const summary=page.locator('.dashboard-stats');
+ await expect(summary.locator('strong')).toHaveText(['1']);
+ await expect(summary.getByText('Total sales',{exact:true})).toHaveCount(0);
+ await expect(summary.getByText('Avg. order value',{exact:true})).toHaveCount(0);
+ await expect(summary.getByText('Total orders',{exact:true})).toBeVisible();
+});

@@ -1,7 +1,8 @@
 import {useMemo,useState} from 'react';
 import {Minus,Plus,Trash2} from 'lucide-react';
-import {calculate,formatBillNumber,money,type AmendOrder,type Item,type Order} from '../domain/model';
+import {calculate,formatBillNumber,formatOrderPayment,money,resolveTaxMode,type AmendOrder,type Item,type Order,type PaymentSplit} from '../domain/model';
 import {ResponsiveSelect} from './ResponsiveSelect';
+import {SplitPaymentModal} from './SplitPaymentModal';
 
 type DraftLine=
  |{key:string;kind:'existing';index:number;item:Order['lines'][number];qty:number;notes:string}
@@ -21,6 +22,9 @@ export function AmendOrderModal({order,items,close,save}:Props){
  const [orderType,setOrderType]=useState<Order['type']>(order.type);
  const [orderToken,setOrderToken]=useState(order.token);
  const [payment,setPayment]=useState<Order['payment']>(order.payment);
+ const [splitPayments,setSplitPayments]=useState<PaymentSplit[]>(()=>order.payments||[]);
+ const [splitCashTendered,setSplitCashTendered]=useState<number|undefined>(()=>order.payment==='Split'?order.tendered:undefined);
+ const [splitEditing,setSplitEditing]=useState(false);
  const [reason,setReason]=useState('');
  const [swapKey,setSwapKey]=useState<string|null>(null);
  const [addValue,setAddValue]=useState('');
@@ -33,10 +37,12 @@ export function AmendOrderModal({order,items,close,save}:Props){
   if(!rows.length)return null;
   try{
    const discount=Math.min(order.totals.discount,rows.reduce((sum,line)=>sum+line.price*line.qty,0));
-   return calculate(rows,discount,order.settings.taxRate,order.settings.rounding);
+   return calculate(rows,discount,order.settings.taxRate,order.settings.rounding,resolveTaxMode(order.settings));
   }catch{return null;}
  },[lines,order]);
- const changed=payment!==order.payment||orderType!==order.type||(orderType==='Dine-in'&&orderToken.trim()!==order.token)||lines.length!==order.lines.length||lines.some((line,index)=>line.kind!=='existing'||line.index!==index||line.qty!==order.lines[index]?.qty||line.notes!==(order.lines[index]?.notes||''));
+ const splitSum=splitPayments.reduce((sum,p)=>sum+p.amount,0);
+ const splitInvalid=payment==='Split'&&(!preview||splitPayments.length<2||splitSum!==preview.total);
+ const changed=payment!==order.payment||JSON.stringify(payment==='Split'?splitPayments:[])!==JSON.stringify(order.payments||[])||orderType!==order.type||(orderType==='Dine-in'&&orderToken.trim()!==order.token)||lines.length!==order.lines.length||lines.some((line,index)=>line.kind!=='existing'||line.index!==index||line.qty!==order.lines[index]?.qty||line.notes!==(order.lines[index]?.notes||''));
 
  function setQty(key:string,qty:number){setLines(rows=>rows.map(line=>line.key===key?{...line,qty}:line));}
  function setNotes(key:string,notes:string){setLines(rows=>rows.map(line=>line.key===key?{...line,notes}:line));}
@@ -58,6 +64,7 @@ export function AmendOrderModal({order,items,close,save}:Props){
   if(!reason.trim()){setError('Enter a short reason.');return;}
   if(!changed){setError('Change something first.');return;}
   if(!preview||!lines.length){setError('Keep at least one item.');return;}
+  if(splitInvalid){setError(`Split total must equal ${money(preview.total)} — click Split to update.`);return;}
   for(const line of lines){
    if(line.kind==='menu'){
     for(const option of line.item.options||[]){
@@ -73,11 +80,16 @@ export function AmendOrderModal({order,items,close,save}:Props){
     type:orderType,
     token:orderType==='Dine-in'?(orderToken.trim()||order.token):String(order.dailyToken||order.token),
     payment,
+    ...(payment==='Split'?{payments:splitPayments,tendered:splitCashTendered}:{}),
     lines:lines.map(line=>line.kind==='existing'
      ?{keepIndex:line.index,qty:line.qty,notes:line.notes}
      :{id:line.item.id,qty:line.qty,choices:line.item.options?.length?line.choices:undefined,notes:line.notes||undefined})
    });
   }catch(e){setError(e instanceof Error?e.message:String(e));setBusy(false);}
+ }
+
+ if(splitEditing&&preview){
+  return <SplitPaymentModal totalPaise={preview.total} initialSplits={splitPayments.length>=2?splitPayments:undefined} initialCashTendered={splitCashTendered} close={()=>setSplitEditing(false)} apply={(nextSplits,cashTendered)=>{setSplitPayments(nextSplits);setSplitCashTendered(cashTendered);setPayment('Split');setSplitEditing(false);setError('');}}/>;
  }
 
  return <div className="amend-simple">
@@ -118,15 +130,17 @@ export function AmendOrderModal({order,items,close,save}:Props){
   </div>
 
   <div className="amend-payment" role="group" aria-label="Payment">
-   {payments.map(method=><button type="button" key={method} className={payment===method?'selected':''} aria-pressed={payment===method} disabled={busy} onClick={()=>setPayment(method)}>{method}</button>)}
+   {payments.map(method=><button type="button" key={method} className={payment===method?'selected':''} aria-pressed={payment===method} disabled={busy} onClick={()=>{setPayment(method);setSplitPayments([]);setSplitCashTendered(undefined);setError('');}}>{method}</button>)}
+   <button type="button" className={payment==='Split'?'selected':''} aria-pressed={payment==='Split'} disabled={busy||!preview} onClick={()=>setSplitEditing(true)}>{payment==='Split'?'Edit split':'Split'}</button>
   </div>
+  {payment==='Split'&&splitPayments.length>=2&&<div className="split-summary"><span>{formatOrderPayment({payment:'Split',payments:splitPayments})}</span></div>}
 
   <div className="amend-total"><span>Total</span><strong>{preview?money(preview.total):'—'}</strong></div>
   <label className="amend-reason">Reason<input value={reason} maxLength={300} required placeholder="Why change?" onChange={e=>setReason(e.target.value)}/></label>
   {error&&<p className="error" role="alert">{error}</p>}
   <div className="amend-actions">
    <button type="button" disabled={busy} onClick={close}>Back</button>
-   <button type="button" className="primary" disabled={busy||!changed||!preview} onClick={()=>void submit()}>{busy?'Saving…':'Save & print'}</button>
+   <button type="button" className="primary" disabled={busy||!changed||!preview||splitInvalid} onClick={()=>void submit()}>{busy?'Saving…':'Save & print'}</button>
   </div>
  </div>;
 }
